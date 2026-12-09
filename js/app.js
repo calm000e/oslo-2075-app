@@ -42,20 +42,45 @@ function putChar(ch) {
     pending.set(ch.id, setTimeout(() => { pending.delete(ch.id); flush(ch.id); }, 600));
   }
 }
+// Endringer som ikke er bekreftet av serveren ennå, per karakter. Hver endring er en funksjon som
+// endrer karakteren. Blir lagringen avvist fordi noen andre (som spillederen) har endret profilen
+// i mellomtiden, henter vi den nyeste versjonen og gjør de samme endringene på nytt oppå den.
+const unsaved = new Map();
 function flush(id) {
-  const run = () => { const ch = getChar(id); return ch && mode === "cloud" ? cloud.saveCharacter(ch) : null; };
+  const run = async () => {
+    for (let attempt = 0; ; attempt++) {
+      const ch = getChar(id); if (!ch || mode !== "cloud") return;
+      const n = unsaved.get(id)?.length ?? 0;
+      try { await cloud.saveCharacter(ch); unsaved.get(id)?.splice(0, n); return; }
+      catch (err) { if (!(err instanceof cloud.Conflict) || attempt >= 2) throw err; await rebase(id); }
+    }
+  };
   const done = () => { if (saving.get(id) === p) saving.delete(id); };
   const p = (saving.get(id) || Promise.resolve()).then(run)
     .then(() => { done(); if (!pending.size && !saving.size) setSaveState("lagret"); })
     .catch(async (err) => {
       done();
       if (err instanceof cloud.Conflict) {
+        unsaved.delete(id);
         await reloadChar(id);
         setSaveState(pending.size || saving.size ? "lagrer" : "lagret");
-        toast("Profilen ble endret et annet sted, kanskje av spillederen. Du ser nå den nyeste versjonen. Den siste endringen din kom ikke med, så gjør den på nytt.");
+        toast("Profilen ble endret flere ganger samtidig. Du ser nå den nyeste versjonen. Sjekk at den siste endringen din kom med.");
       } else { setSaveState("feil"); toast(`Klarte ikke å lagre: ${err.message}`); }
     });
   saving.set(id, p);
+}
+// Hent den nyeste versjonen og legg de ulagrede endringene oppå. Alt etter await skjer i ett jafs,
+// så en endring som kommer mens vi henter, også blir med.
+async function rebase(id) {
+  const before = getChar(id);
+  const fresh = await cloud.fetchCharacter(id);
+  if (!fresh) throw new Error("Profilen finnes ikke lenger på serveren.");
+  const last = fresh.jante?.log?.at(-1);
+  const gmNews = last?.gm && !before?.jante?.log?.some((e) => e.t === last.t && e.note === last.note);
+  unsaved.set(id, (unsaved.get(id) || []).filter((op) => op(fresh) !== false));
+  fresh.updated = Date.now();
+  replaceLocal(fresh, id);
+  if (gmNews && currentId() === id) toast(`Fra spillederen: ${last.note}`);
 }
 // Hent én karakter på nytt fra serveren og vis den.
 async function reloadChar(id) {
@@ -79,11 +104,16 @@ function onRemoteChange(type, row, old) {
   const before = getChar(id);
   const fresh = { ...row.data, id, campaignId: row.campaign_id };
   const last = fresh.jante?.log?.at(-1);
+  // Ligger det endringer her som ikke kom fram (for eksempel fordi nettet var borte), legges de oppå og lagres på nytt.
+  const ops = (unsaved.get(id) || []).filter((op) => op(fresh) !== false);
+  unsaved.set(id, ops);
   replaceLocal(fresh, id);
+  if (ops.length) putChar(fresh);
   if (before && last?.gm && last.t !== before.jante?.log?.at(-1)?.t && currentId() === id) toast(`Fra spillederen: ${last.note}`);
 }
 let unwatchOwn = () => {};
 function removeChar(id) {
+  unsaved.delete(id);
   saveAll(loadAll().filter((c) => c.id !== id));
   if (mode === "cloud") cloud.deleteCharacter(id).catch((err) => toast(`Klarte ikke å slette: ${err.message}`));
 }
@@ -467,22 +497,30 @@ function viewLevelUp(id) {
     </form></section>`;
   $("#lvl").addEventListener("submit", (e) => {
     e.preventDefault();
+    // Sjekk alt først, og endre karakteren først når alt er gyldig.
     const f = new FormData(e.target);
+    let roll = null; let boost = null; let note = null;
     if (f.get("hp") === "roll") {
-      const r = Number(f.get("roll"));
-      if (!(r >= 1 && r <= c.die)) { alert(`Skriv inn et tall fra 1 til ${c.die}.`); return; }
-      ch.hpRolls[next] = r;
+      roll = Number(f.get("roll"));
+      if (!(roll >= 1 && roll <= c.die)) { alert(`Skriv inn et tall fra 1 til ${c.die}.`); return; }
     }
-    if (needSub) ch.subclass = f.get("sub");
+    const sub = needSub ? f.get("sub") : null;
     if (asi) {
       const kind = f.get("asi");
-      if (kind === "2") ch.asi.push({ [f.get("a2")]: 2 });
-      else if (kind === "11") { if (f.get("b1") === f.get("b2")) { alert("Velg to forskjellige evneverdier."); return; } ch.asi.push({ [f.get("b1")]: 1, [f.get("b2")]: 1 }); }
-      else { const n = String(f.get("featname") || "").trim(); if (!n) { alert("Skriv navnet på featen."); return; } ch.asiNotes.push(`Nivå ${next}: ${n}`); }
+      if (kind === "2") boost = { [f.get("a2")]: 2 };
+      else if (kind === "11") { if (f.get("b1") === f.get("b2")) { alert("Velg to forskjellige evneverdier."); return; } boost = { [f.get("b1")]: 1, [f.get("b2")]: 1 }; }
+      else { const n = String(f.get("featname") || "").trim(); if (!n) { alert("Skriv navnet på featen."); return; } note = `Nivå ${next}: ${n}`; }
     }
-    ch.level = next;
-    ch.jante.log.push({ t: Date.now(), delta: 0, note: `Gikk opp til nivå ${next}` });
-    putChar(ch); location.hash = `#/k/${ch.id}`;
+    update(ch.id, (x) => {
+      if (x.level !== next - 1) return false; // allerede gått opp et annet sted
+      if (roll !== null) x.hpRolls[next] = roll;
+      if (sub) x.subclass = sub;
+      if (boost) x.asi.push(boost);
+      if (note) x.asiNotes.push(note);
+      x.level = next;
+      x.jante.log.push({ t: Date.now(), delta: 0, note: `Gikk opp til nivå ${next}` });
+    }, false);
+    location.hash = `#/k/${ch.id}`;
   });
 }
 
@@ -533,9 +571,12 @@ let sharedPending = null;
 
 // ---------- hendelser ----------
 // fn endrer karakteren. Returnerer den false, ble ingenting endret, og da lagres ingenting.
+// fn kan bli kjørt på nytt på en nyere versjon av karakteren (se rebase), så den må ikke lese
+// fra skjemaet selv: les verdiene før, og la fn bare bruke dem.
 function update(id, fn, rerender = true) {
   const ch = getChar(id); if (!ch) return;
   if (fn(ch) === false) return;
+  if (mode === "cloud") { if (!unsaved.has(id)) unsaved.set(id, []); unsaved.get(id).push(fn); }
   putChar(ch); if (rerender) route(false);
 }
 // En kopi fra fil eller delt lenke blir en ny profil: ny id, og ikke med i noen kampanje.
@@ -597,13 +638,22 @@ document.addEventListener("click", (e) => {
     if (ch.kr < l.amount) { toast(`Du har ikke nok penger. Det mangler ${kr(l.amount - ch.kr)}.`); return false; }
     ch.kr -= l.amount; l.paid = true; ch.jante.log.push({ t: Date.now(), delta: 0, note: `Betalte ${kr(l.amount)} til Skatteetaten` });
   });
-  else if (act === "hp") update(id, (ch) => {
-    const n = Math.max(1, Number($("#hp-n").value) || 1); const max = maxHp(ch);
-    if (el.dataset.d === "-1") { let left = n; if (ch.tempHp) { const used = Math.min(ch.tempHp, left); ch.tempHp -= used; left -= used; } ch.hpDamage = Math.min(max, (ch.hpDamage || 0) + left); }
-    else ch.hpDamage = Math.max(0, (ch.hpDamage || 0) - n);
-  });
-  else if (act === "kr") update(id, (ch) => { const n = Math.abs(Number($("#kr-n").value) || 0); ch.kr = Math.round((ch.kr + Number(el.dataset.d) * n) * 100) / 100; });
-  else if (act === "inv-del") update(id, (ch) => ch.inventory.splice(Number(el.dataset.i), 1));
+  else if (act === "hp") {
+    const n = Math.max(1, Number($("#hp-n").value) || 1); const hurt = el.dataset.d === "-1";
+    update(id, (ch) => {
+      const max = maxHp(ch);
+      if (hurt) { let left = n; if (ch.tempHp) { const used = Math.min(ch.tempHp, left); ch.tempHp -= used; left -= used; } ch.hpDamage = Math.min(max, (ch.hpDamage || 0) + left); }
+      else ch.hpDamage = Math.max(0, (ch.hpDamage || 0) - n);
+    });
+  }
+  else if (act === "kr") {
+    const n = Math.abs(Number($("#kr-n").value) || 0) * Number(el.dataset.d);
+    update(id, (ch) => { ch.kr = Math.round((ch.kr + n) * 100) / 100; });
+  }
+  else if (act === "inv-del") {
+    const i = Number(el.dataset.i); const name = getChar(id)?.inventory[i]?.name;
+    update(id, (ch) => { const j = ch.inventory[i]?.name === name ? i : ch.inventory.findIndex((x) => x.name === name); if (j < 0) return false; ch.inventory.splice(j, 1); });
+  }
   else if (act === "inv-add-cat") { const v = $("#cat-pick").value; if (v === "") return; const it = VAULT.items[Number(v)];
     update(id, (ch) => ch.inventory.push({ name: it.name, qty: 1, note: it.desc })); }
   else if (act === "inv-add-custom") { const v = $("#inv-custom").value.trim(); if (!v) return; update(id, (ch) => ch.inventory.push({ name: v, qty: 1, note: "" })); }
@@ -638,11 +688,15 @@ document.addEventListener("change", (e) => {
   }
   else if (act === "wiz-visible") { draft.visible = el.checked; viewWizard(); }
   else if (act === "j-cause" && el.value !== "") { const c = JANTE_CAUSES[Number(el.value)]; update(id, (ch) => janteChange(ch, c.delta, c.label)); }
-  else if (act === "field-num") update(id, (ch) => { ch[el.dataset.field] = Math.max(0, Number(el.value) || 0); });
-  else if (act === "inv-qty") update(id, (ch) => { ch.inventory[Number(el.dataset.i)].qty = Math.max(0, Number(el.value) || 0); });
-  else if (act === "field-text") update(id, (ch) => { ch[el.dataset.field] = el.value; }, false);
+  else if (act === "field-num") { const f = el.dataset.field; const v = Math.max(0, Number(el.value) || 0); update(id, (ch) => { ch[f] = v; }); }
+  else if (act === "inv-qty") {
+    const i = Number(el.dataset.i); const name = getChar(id)?.inventory[i]?.name; const v = Math.max(0, Number(el.value) || 0);
+    update(id, (ch) => { const it = ch.inventory[i]?.name === name ? ch.inventory[i] : ch.inventory.find((x) => x.name === name); if (!it) return false; it.qty = v; });
+  }
+  else if (act === "field-text") { const f = el.dataset.field; const v = el.value; update(id, (ch) => { ch[f] = v; }, false); }
   else if (act === "campaign-attach") {
-    update(id, (ch) => { ch.campaignId = el.value || null; });
+    const cid = el.value || null;
+    update(id, (ch) => { ch.campaignId = cid; });
     toast(el.value ? `Knyttet til ${gm.campaignName(el.value)}. Spillederen ser nå profilen.` : "Profilen er ikke lenger med i noen kampanje.");
   }
   else if (act === "import") {

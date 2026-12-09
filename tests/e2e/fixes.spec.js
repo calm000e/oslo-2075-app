@@ -72,3 +72,23 @@ test("spillederen ser at en karakter forlater kampanjen når fanen får fokus ig
   await gm.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect(gm.locator(".crew-item")).toHaveCount(0);
 });
+
+test("nivå opp lagres, og ugyldig valg endrer ingenting", async ({ user, backend }) => {
+  const p = await user("a@test.no");
+  const id = await createCharacter(p, "Kari Nordmann");
+  await p.getByRole("link", { name: "Nivå opp" }).click();
+  await p.getByText("Kast d10").click();
+  await p.locator("input[name=roll]").fill("11");
+  p.once("dialog", (d) => d.accept());
+  await p.getByRole("button", { name: "Gå opp til nivå 3" }).click();
+  await expect(p.getByRole("heading", { name: "Nivå 3" })).toBeVisible();
+  await p.locator("input[name=roll]").fill("7");
+  await p.locator("input[name=sub]").first().check({ force: true });
+  await p.getByRole("button", { name: "Gå opp til nivå 3" }).click();
+  await expect(p.locator(".char-meta")).toContainText("nivå 3");
+  await expect(p.locator("#save-state")).toHaveText("Lagret");
+  const data = (await backend.db.query("select data from characters where id = $1", [id])).rows[0].data;
+  expect(data.level).toBe(3);
+  expect(data.hpRolls).toEqual({ 3: 7 });
+  expect(data.subclass).toBeTruthy();
+});
