@@ -49,6 +49,12 @@ small { color: var(--muted); }
 }
 .brand { font-weight: 700; font-size: 1.125rem; color: var(--ink); text-decoration: none; }
 .brand-sub { color: var(--muted); font-size: 0.9375rem; }
+.account { margin-left: auto; display: flex; align-items: center; gap: 0.75rem; font-size: 0.9375rem; }
+.account .who { color: var(--muted); }
+#save-state { color: var(--muted); }
+#save-state[data-state="feil"] { color: var(--red); font-weight: 600; }
+.migrate { margin-bottom: 1.5rem; }
+body[data-band="rod"] .account .who, body[data-band="rod"] #save-state { color: #fff; }
 
 main { max-width: 1080px; margin: 0 auto; padding: clamp(1rem, 4vw, 2.5rem); outline: none; }
 .foot { max-width: 1080px; margin: 2rem auto 0; padding: 1.5rem clamp(1rem, 4vw, 2.5rem) 2.5rem; color: var(--muted); font-size: 0.8125rem; border-top: 1px solid var(--line); }

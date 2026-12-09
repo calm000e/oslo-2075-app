@@ -1,4 +1,5 @@
 import { VAULT } from "./vault-data.js";
+import * as cloud from "./cloud.js";
 import {
   ABILITIES, SKILLS, CLASSES, SPECIES, JANTE, JANTE_CAUSES,
   ASI_LEVELS, SUBCLASS_LEVEL, START_LEVEL, STANDARD_ARRAY, SRD_URL,
@@ -21,25 +22,56 @@ const band = (score) => JANTE.find((j) => score >= j.min && score <= j.max);
 const kr = (n) => `${Number(n).toLocaleString("nb-NO", { maximumFractionDigits: 2 })} kr`;
 
 // ---------- lagring ----------
+// To moduser: "local" (bare denne nettleseren) og "cloud" (innlogget, lagret i Supabase).
 const KEY = "oslo2075.karakterer";
+let mode = "local";
+let user = null;
+let cloudChars = [];
 let memoryStore = [];
-function loadAll() {
+function readLocal() {
   try { const raw = localStorage.getItem(KEY); return raw ? JSON.parse(raw) : []; }
   catch { return memoryStore; }
 }
-function saveAll(list) {
+function writeLocal(list) {
   memoryStore = list;
   try { localStorage.setItem(KEY, JSON.stringify(list)); } catch { /* privat modus: bare i minnet */ }
 }
+function loadAll() { return mode === "cloud" ? cloudChars : readLocal(); }
+function saveAll(list) { if (mode === "cloud") cloudChars = list; else writeLocal(list); }
 const getChar = (id) => loadAll().find((c) => c.id === id);
+const pending = new Map();
 function putChar(ch) {
   const list = loadAll();
   const i = list.findIndex((c) => c.id === ch.id);
   ch.updated = Date.now();
   if (i >= 0) list[i] = ch; else list.unshift(ch);
   saveAll(list);
+  if (mode === "cloud") {
+    clearTimeout(pending.get(ch.id));
+    setSaveState("lagrer");
+    pending.set(ch.id, setTimeout(() => {
+      pending.delete(ch.id);
+      cloud.upsertCharacter(ch).then(() => { if (!pending.size) setSaveState("lagret"); })
+        .catch((err) => { setSaveState("feil"); toast(`Klarte ikke å lagre: ${err.message}`); });
+    }, 600));
+  }
 }
-function removeChar(id) { saveAll(loadAll().filter((c) => c.id !== id)); }
+function removeChar(id) {
+  saveAll(loadAll().filter((c) => c.id !== id));
+  if (mode === "cloud") cloud.deleteCharacter(id).catch((err) => toast(`Klarte ikke å slette: ${err.message}`));
+}
+function setSaveState(s) {
+  const el = $("#save-state"); if (!el) return;
+  el.textContent = { lagrer: "Lagrer …", lagret: "Lagret", feil: "Ikke lagret" }[s] || "";
+  el.dataset.state = s;
+}
+function renderAccount() {
+  const el = $("#account"); if (!el) return;
+  el.innerHTML = mode === "cloud"
+    ? `<span id="save-state" aria-live="polite"></span><span class="who">${esc(user.email)}</span><button class="btn small" data-act="logout">Logg ut</button>`
+    : cloudReady ? `<a class="btn small" href="#/logginn">Logg inn</a>` : "";
+}
+let cloudReady = false;
 
 function encodeShare(ch) {
   const bytes = new TextEncoder().encode(JSON.stringify(ch));
@@ -160,12 +192,15 @@ function viewList() {
   app().innerHTML = `
     <section class="intro">
       <h1>Innbyggerprofiler</h1>
-      <p>Karakterene dine til Oslo 2075. De lagres i denne nettleseren. Eksporter dem hvis du bytter maskin.</p>
+      <p>${mode === "cloud" ? "Karakterene dine til Oslo 2075. De er lagret på kontoen din, og følger deg til alle enheter." : `Karakterene dine til Oslo 2075. De lagres i denne nettleseren. ${cloudReady ? `<a href="#/logginn">Logg inn</a> for å ha dem på alle enhetene dine.` : "Eksporter dem hvis du bytter maskin."}`}</p>
       <div class="row">
         <a class="btn primary" href="#/ny">Lag ny karakter</a>
         <label class="btn">Importer fil<input type="file" accept="application/json,.json" data-act="import" hidden></label>
       </div>
     </section>
+    ${mode === "cloud" && readLocal().length ? `<div class="panel migrate">
+      <p>Det ligger ${readLocal().length} ${readLocal().length === 1 ? "profil" : "profiler"} i denne nettleseren som ikke er på kontoen din.</p>
+      <button class="btn primary" data-act="migrate">Flytt til kontoen</button></div>` : ""}
     ${list.length ? `<ul class="roster">${list.map((c) => {
       const j = band(c.jante.score);
       return `<li class="roster-item" data-band="${j.band}">
@@ -454,6 +489,40 @@ function viewLevelUp(id) {
   });
 }
 
+function viewLogin() {
+  setBand(null);
+  if (mode === "cloud") { location.hash = "#/"; return; }
+  app().innerHTML = `<section class="wizard login">
+    <a class="back" href="#/">Profiler</a>
+    <h1>Logg inn</h1>
+    <p>Med en konto blir profilene lagret på serveren, og du får dem på alle enhetene dine.</p>
+    ${cloudReady ? `<form id="login-form" class="panel">
+      <label class="field"><span>E-post</span><input type="email" name="email" autocomplete="email" required></label>
+      <label class="field"><span>Passord</span><input type="password" name="password" autocomplete="current-password" minlength="6"></label>
+      <div class="row">
+        <button class="btn primary" type="submit" name="how" value="login">Logg inn</button>
+        <button class="btn" type="submit" name="how" value="signup">Lag konto</button>
+        <button class="btn" type="submit" name="how" value="link">Send meg en innloggingslenke</button>
+      </div>
+      <p class="hint" id="login-msg" role="status"></p>
+    </form>` : `<p class="empty">Får ikke kontakt med serveren akkurat nå. Profilene lagres i nettleseren så lenge.</p>`}
+  </section>`;
+  const form = $("#login-form"); if (!form) return;
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const how = e.submitter?.value || "login"; const f = new FormData(form);
+    const email = String(f.get("email")).trim(); const password = String(f.get("password") || "");
+    const msg = $("#login-msg");
+    if (how !== "link" && password.length < 6) { msg.textContent = "Passordet må ha minst 6 tegn."; return; }
+    msg.textContent = "Et øyeblikk …";
+    try {
+      if (how === "login") { await cloud.signIn(email, password); }
+      else if (how === "signup") { const r = await cloud.signUp(email, password); msg.textContent = r.session ? "Kontoen er laget." : "Kontoen er laget. Sjekk e-posten din og klikk på lenken for å bekrefte den."; }
+      else { await cloud.sendMagicLink(email); msg.textContent = "Sjekk e-posten din. Lenken logger deg inn."; }
+    } catch (err) { msg.textContent = err.message; }
+  });
+}
+
 function viewShared(data) {
   let ch;
   try { ch = decodeShare(data); } catch { app().innerHTML = `<p class="empty">Lenken er ødelagt. Be om en ny. <a href="#/">Til profilene</a></p>`; return; }
@@ -524,6 +593,12 @@ document.addEventListener("click", (e) => {
     (navigator.clipboard?.writeText(url) || Promise.reject()).then(() => toast("Lenken er kopiert."), () => prompt("Kopier lenken:", url));
   }
   else if (act === "delete") { const ch = getChar(id); if (confirm(`Slette ${ch.name}? Det kan ikke angres, med mindre du har eksportert profilen.`)) { removeChar(id); location.hash = "#/"; } }
+  else if (act === "logout") { cloud.signOut().then(() => exitCloud()); }
+  else if (act === "migrate") {
+    const local = readLocal(); const ids = new Set(cloudChars.map((c) => c.id));
+    local.forEach((ch) => putChar(ids.has(ch.id) ? { ...ch, id: uid() } : ch));
+    writeLocal([]); toast(`Flyttet ${local.length} ${local.length === 1 ? "profil" : "profiler"} til kontoen.`); route(false);
+  }
   else if (act === "save-shared" && sharedPending) { const ch = { ...sharedPending, id: uid() }; putChar(ch); sharedPending = null; location.hash = `#/k/${ch.id}`; }
 });
 
@@ -575,8 +650,29 @@ function route(fresh = true) {
   else if (parts[0] === "k" && parts[2] === "niva") viewLevelUp(parts[1]);
   else if (parts[0] === "k") viewSheet(parts[1]);
   else if (parts[0] === "del") viewShared(parts.slice(1).join("/"));
+  else if (parts[0] === "logginn") viewLogin();
   else viewList();
   if (fresh) { window.scrollTo(0, 0); $("#app").focus({ preventScroll: true }); } else window.scrollTo(0, y);
 }
 window.addEventListener("hashchange", () => route());
+
+async function enterCloud(u) {
+  try {
+    user = u; cloudChars = await cloud.fetchCharacters(u.id); mode = "cloud";
+  } catch (err) { mode = "local"; user = null; toast(`Klarte ikke å hente profilene: ${err.message}`); }
+  renderAccount();
+  if (location.hash.startsWith("#/logginn") || /access_token|code=/.test(location.href)) location.hash = "#/"; else route(false);
+}
+function exitCloud() { mode = "local"; user = null; cloudChars = []; renderAccount(); location.hash = "#/"; route(false); }
+
 route();
+(async () => {
+  const c = await cloud.initCloud(); if (!c) return;
+  cloudReady = true; renderAccount();
+  const u = await cloud.getUser();
+  if (u) await enterCloud(u); else route(false);
+  cloud.onAuthChange((nu) => {
+    if (nu && (mode !== "cloud" || nu.id !== user?.id)) enterCloud(nu);
+    else if (!nu && mode === "cloud") exitCloud();
+  });
+})();
