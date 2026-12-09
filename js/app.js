@@ -1,25 +1,14 @@
 import { VAULT } from "./vault-data.js";
 import * as cloud from "./cloud.js";
+import * as gm from "./gm.js";
 import {
-  ABILITIES, SKILLS, CLASSES, SPECIES, JANTE, JANTE_CAUSES,
+  ABILITIES, SKILLS, CLASSES, SPECIES, JANTE_CAUSES,
   ASI_LEVELS, SUBCLASS_LEVEL, START_LEVEL, STANDARD_ARRAY, SRD_URL,
 } from "./rules.js";
-
-// ---------- hjelpere ----------
-const $ = (sel, el = document) => el.querySelector(sel);
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const md = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/\*(.+?)\*/g, "<em>$1</em>").replace(/\n\s*- /g, "<br>– ");
-const mod = (score) => Math.floor((score - 10) / 2);
-const sign = (n) => (n >= 0 ? "+" : "−") + Math.abs(n);
-const pb = (level) => Math.ceil(level / 4) + 1;
-const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
-const cls = (id) => CLASSES.find((c) => c.id === id);
-const species = (id) => SPECIES.find((s) => s.id === id);
-const bg = (id) => VAULT.backgrounds.find((b) => b.id === id);
-const feat = (name) => VAULT.feats.find((f) => f.name === name);
-const skillAb = (name) => SKILLS.find((s) => s.name === name)?.ab;
-const band = (score) => JANTE.find((j) => score >= j.min && score <= j.max);
-const kr = (n) => `${Number(n).toLocaleString("nb-NO", { maximumFractionDigits: 2 })} kr`;
+import {
+  $, esc, md, mod, sign, pb, uid, cls, species, bg, feat, band, kr,
+  abilityScores, allFeats, proficientSkills, maxHp,
+} from "./calc.js";
 
 // ---------- lagring ----------
 // To moduser: "local" (bare denne nettleseren) og "cloud" (innlogget, lagret i Supabase).
@@ -39,7 +28,8 @@ function writeLocal(list) {
 function loadAll() { return mode === "cloud" ? cloudChars : readLocal(); }
 function saveAll(list) { if (mode === "cloud") cloudChars = list; else writeLocal(list); }
 const getChar = (id) => loadAll().find((c) => c.id === id);
-const pending = new Map();
+const pending = new Map(); // id → ventende lagring (venter 600 ms på flere endringer)
+const saving = new Map();  // id → lagring som er på vei, så to lagringer av samme karakter aldri krysser hverandre
 function putChar(ch) {
   const list = loadAll();
   const i = list.findIndex((c) => c.id === ch.id);
@@ -49,13 +39,50 @@ function putChar(ch) {
   if (mode === "cloud") {
     clearTimeout(pending.get(ch.id));
     setSaveState("lagrer");
-    pending.set(ch.id, setTimeout(() => {
-      pending.delete(ch.id);
-      cloud.upsertCharacter(ch).then(() => { if (!pending.size) setSaveState("lagret"); })
-        .catch((err) => { setSaveState("feil"); toast(`Klarte ikke å lagre: ${err.message}`); });
-    }, 600));
+    pending.set(ch.id, setTimeout(() => { pending.delete(ch.id); flush(ch.id); }, 600));
   }
 }
+function flush(id) {
+  const run = () => { const ch = getChar(id); return ch && mode === "cloud" ? cloud.saveCharacter(ch) : null; };
+  const done = () => { if (saving.get(id) === p) saving.delete(id); };
+  const p = (saving.get(id) || Promise.resolve()).then(run)
+    .then(() => { done(); if (!pending.size && !saving.size) setSaveState("lagret"); })
+    .catch(async (err) => {
+      done();
+      if (err instanceof cloud.Conflict) {
+        await reloadChar(id);
+        setSaveState(pending.size || saving.size ? "lagrer" : "lagret");
+        toast("Profilen ble endret et annet sted, kanskje av spillederen. Du ser nå den nyeste versjonen. Den siste endringen din kom ikke med, så gjør den på nytt.");
+      } else { setSaveState("feil"); toast(`Klarte ikke å lagre: ${err.message}`); }
+    });
+  saving.set(id, p);
+}
+// Hent én karakter på nytt fra serveren og vis den.
+async function reloadChar(id) {
+  try { replaceLocal(await cloud.fetchCharacter(id), id); }
+  catch (err) { toast(`Klarte ikke å hente profilen: ${err.message}`); }
+}
+function replaceLocal(fresh, id) {
+  const i = cloudChars.findIndex((c) => c.id === id);
+  if (!fresh) { if (i >= 0) cloudChars.splice(i, 1); }
+  else if (i >= 0) cloudChars[i] = fresh; else cloudChars.unshift(fresh);
+  if (!typing()) route(false);
+}
+const typing = () => !!document.activeElement?.matches("#app input:not([type=checkbox]):not([type=radio]), #app textarea");
+// Sanntid: når spillederen (eller en annen enhet) endrer en av karakterene dine, oppdateres arket.
+function onRemoteChange(type, row, old) {
+  const id = row?.id ?? old?.id; if (!id) return;
+  if (pending.has(id) || saving.has(id)) return; // vår egen lagring er på vei; versjonssjekken tar en eventuell konflikt
+  if (type === "DELETE") { if (getChar(id)) replaceLocal(null, id); return; }
+  if (cloud.knownRev(id) >= row.rev) return;
+  cloud.noteRev(id, row.rev);
+  const before = getChar(id);
+  const fresh = { ...row.data, id, campaignId: row.campaign_id };
+  const last = fresh.jante?.log?.at(-1);
+  replaceLocal(fresh, id);
+  if (before && last?.gm && last.t !== before.jante?.log?.at(-1)?.t && currentId() === id) toast(`Fra spillederen: ${last.note}`);
+}
+let unwatchOwn = () => {};
 function removeChar(id) {
   saveAll(loadAll().filter((c) => c.id !== id));
   if (mode === "cloud") cloud.deleteCharacter(id).catch((err) => toast(`Klarte ikke å slette: ${err.message}`));
@@ -68,7 +95,7 @@ function setSaveState(s) {
 function renderAccount() {
   const el = $("#account"); if (!el) return;
   el.innerHTML = mode === "cloud"
-    ? `<span id="save-state" aria-live="polite"></span><span class="who">${esc(user.email)}</span><button class="btn small" data-act="logout">Logg ut</button>`
+    ? `<span id="save-state" aria-live="polite"></span><a class="btn small" href="#/kampanjer">Kampanjer</a><span class="who">${esc(user.email)}</span><button class="btn small" data-act="logout">Logg ut</button>`
     : cloudReady ? `<a class="btn small" href="#/logginn">Logg inn</a>` : "";
 }
 let cloudReady = false;
@@ -84,37 +111,6 @@ function decodeShare(s) {
 }
 
 // ---------- utregninger ----------
-function abilityScores(ch) {
-  const out = { ...ch.base };
-  for (const [ab, n] of Object.entries(ch.bgBonus || {})) out[ab] += n;
-  for (const a of ch.asi || []) for (const [ab, n] of Object.entries(a)) out[ab] = Math.min(20, out[ab] + n);
-  return out;
-}
-function allFeats(ch) {
-  const list = [];
-  const b = bg(ch.background);
-  if (b) list.push(b.feat);
-  if (ch.extraFeat) list.push(ch.extraFeat);
-  return list;
-}
-function proficientSkills(ch) {
-  const s = new Set([...(bg(ch.background)?.skills || []), ...(ch.classSkills || [])]);
-  if (ch.extraSkill) s.add(ch.extraSkill);
-  for (const x of ch.featSkills || []) s.add(x);
-  return s;
-}
-function maxHp(ch) {
-  const c = cls(ch.cls); const sc = abilityScores(ch); const con = mod(sc.CON);
-  let hp = c.die + con;
-  for (let lvl = 2; lvl <= ch.level; lvl++) {
-    const r = ch.hpRolls?.[lvl];
-    hp += Math.max(1, (r ?? (c.die / 2 + 1)) + con);
-  }
-  const sp = species(ch.species);
-  if (sp?.hpPerLevel) hp += sp.hpPerLevel * ch.level;
-  if (allFeats(ch).includes("Herdet")) hp += ch.level;
-  return hp;
-}
 function subclassInfo(ch) {
   if (!ch.subclass) return null;
   const oslo = VAULT.oslo_subclasses[ch.cls];
@@ -354,6 +350,7 @@ function viewSheet(id) {
       <a class="back" href="#/">Profiler</a>
       <h1 class="char-name">${esc(ch.name)}</h1>
       <p class="char-meta">${esc(sp.name)}, ${esc(ch.size)}. ${esc(ch.cls)} nivå ${ch.level}${sub ? `, ${esc(sub.name)}` : ""}. ${esc(b.name)}.${ch.player ? ` Spilles av ${esc(ch.player)}.` : ""}</p>
+      ${mode === "cloud" ? gm.campaignPicker(ch) : ""}
       <div class="row">
         ${canLevel ? `<a class="btn primary" href="#/k/${ch.id}/niva">Nivå opp</a>` : ""}
         <button class="btn" data-act="share">Del lenke</button>
@@ -552,7 +549,7 @@ function download(name, text) {
 }
 function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.hidden = false;
-  clearTimeout(toast.h); toast.h = setTimeout(() => (t.hidden = true), 2800);
+  clearTimeout(toast.h); toast.h = setTimeout(() => (t.hidden = true), Math.max(2800, msg.length * 55));
 }
 
 document.addEventListener("click", (e) => {
@@ -625,6 +622,10 @@ document.addEventListener("change", (e) => {
   else if (act === "field-num") update(id, (ch) => { ch[el.dataset.field] = Math.max(0, Number(el.value) || 0); });
   else if (act === "inv-qty") update(id, (ch) => { ch.inventory[Number(el.dataset.i)].qty = Math.max(0, Number(el.value) || 0); });
   else if (act === "field-text") update(id, (ch) => { ch[el.dataset.field] = el.value; }, false);
+  else if (act === "campaign-attach") {
+    update(id, (ch) => { ch.campaignId = el.value || null; });
+    toast(el.value ? `Knyttet til ${gm.campaignName(el.value)}. Spillederen ser nå profilen.` : "Profilen er ikke lenger med i noen kampanje.");
+  }
   else if (act === "import") {
     const file = el.files[0]; if (!file) return;
     file.text().then((t) => {
@@ -646,11 +647,14 @@ document.addEventListener("input", (e) => {
 function route(fresh = true) {
   const parts = location.hash.replace(/^#\/?/, "").split("/");
   const y = window.scrollY;
+  if (parts[0] !== "kampanje") gm.leave();
   if (parts[0] === "ny") viewWizard();
   else if (parts[0] === "k" && parts[2] === "niva") viewLevelUp(parts[1]);
   else if (parts[0] === "k") viewSheet(parts[1]);
   else if (parts[0] === "del") viewShared(parts.slice(1).join("/"));
   else if (parts[0] === "logginn") viewLogin();
+  else if (parts[0] === "kampanjer") gm.viewCampaigns();
+  else if (parts[0] === "kampanje") gm.viewCrew(parts[1]);
   else viewList();
   if (fresh) { window.scrollTo(0, 0); $("#app").focus({ preventScroll: true }); } else window.scrollTo(0, y);
 }
@@ -659,12 +663,18 @@ window.addEventListener("hashchange", () => route());
 async function enterCloud(u) {
   try {
     user = u; cloudChars = await cloud.fetchCharacters(u.id); mode = "cloud";
+    await gm.loadCampaigns();
+    unwatchOwn(); unwatchOwn = cloud.watchCharacters(`owner_id=eq.${u.id}`, onRemoteChange);
   } catch (err) { mode = "local"; user = null; toast(`Klarte ikke å hente profilene: ${err.message}`); }
   renderAccount();
   if (location.hash.startsWith("#/logginn") || /access_token|code=/.test(location.href)) location.hash = "#/"; else route(false);
 }
-function exitCloud() { mode = "local"; user = null; cloudChars = []; renderAccount(); location.hash = "#/"; route(false); }
+function exitCloud() { unwatchOwn(); unwatchOwn = () => {}; gm.reset(); mode = "local"; user = null; cloudChars = []; renderAccount(); location.hash = "#/"; route(false); }
 
+gm.init({
+  isCloud: () => mode === "cloud", user: () => user, chars: () => cloudChars,
+  toast, setBand, rerender: () => route(false),
+});
 route();
 (async () => {
   const c = await cloud.initCloud(); if (!c) return;

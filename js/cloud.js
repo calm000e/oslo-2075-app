@@ -29,6 +29,8 @@ function norsk(msg = "") {
   if (m.includes("password should be at least")) return "Passordet må ha minst 6 tegn.";
   if (m.includes("rate limit")) return "For mange forsøk. Vent litt og prøv igjen.";
   if (m.includes("fetch")) return "Får ikke kontakt med serveren. Sjekk nettet og prøv igjen.";
+  if (m.includes("could not find the function") || m.includes("no unique or exclusion constraint")) return "Databasen mangler spilleder-oppsettet. Kjør supabase/002_gm.sql i Supabase.";
+  if (m.includes("row-level security")) return "Du har ikke lov til å gjøre dette.";
   return msg;
 }
 
@@ -45,12 +47,95 @@ export async function signUp(email, password) { return check(await need().auth.s
 export async function sendMagicLink(email) { return check(await need().auth.signInWithOtp({ email, options: { emailRedirectTo: redirect() } })); }
 export async function signOut() { await client?.auth.signOut(); }
 
+// ---------- karakterer ----------
+// rev er versjonsnummeret på raden (se supabase/002_gm.sql). Vi lagrer bare hvis raden fortsatt har
+// samme rev som sist vi så den, så et åpent ark ikke overskriver det spillederen nettopp gjorde.
+// Har ikke 002_gm.sql blitt kjørt ennå, finnes ikke kolonnen, og da lagrer vi som før.
+const revs = new Map();
+let hasRev = true;
+export const gmReady = () => hasRev;
+export const knownRev = (id) => revs.get(id);
+export function noteRev(id, rev) { if (rev != null && !(revs.get(id) >= rev)) revs.set(id, rev); }
+
+const toChar = (r) => ({ ...r.data, id: r.id, campaignId: r.campaign_id });
+
+async function selectChars(build) {
+  const cols = "id, data, campaign_id, owner_id, updated_at";
+  if (hasRev) {
+    const res = await build(need().from("characters").select(`${cols}, rev`));
+    if (!res.error) { res.data.forEach((r) => noteRev(r.id, r.rev)); return res.data; }
+    if (!/\brev\b/.test(res.error.message)) check(res);
+    hasRev = false;
+  }
+  return check(await build(need().from("characters").select(cols)));
+}
+
 export async function fetchCharacters(userId) {
-  const rows = check(await need().from("characters").select("id, data, campaign_id, updated_at").eq("owner_id", userId).order("updated_at", { ascending: false }));
-  return rows.map((r) => ({ ...r.data, id: r.id, campaignId: r.campaign_id }));
+  const rows = await selectChars((q) => q.eq("owner_id", userId).order("updated_at", { ascending: false }));
+  return rows.map(toChar);
 }
-export async function upsertCharacter(ch) {
-  const { campaignId, ...data } = ch;
-  check(await need().from("characters").upsert({ id: ch.id, data, campaign_id: campaignId ?? null }));
+export async function fetchCharacter(id) {
+  const rows = await selectChars((q) => q.eq("id", id));
+  return rows[0] ? toChar(rows[0]) : null;
 }
-export async function deleteCharacter(id) { check(await need().from("characters").delete().eq("id", id)); }
+
+export class Conflict extends Error {}
+export async function saveCharacter(ch) {
+  const { campaignId, id, ...data } = ch;
+  const row = { data: { ...data, id }, campaign_id: campaignId ?? null };
+  if (!hasRev) { check(await need().from("characters").upsert({ id, ...row })); return; }
+  if (!revs.has(id)) {
+    const [r] = check(await need().from("characters").insert({ id, ...row }).select("rev"));
+    revs.set(id, r.rev); return;
+  }
+  const rows = check(await need().from("characters").update(row).eq("id", id).eq("rev", revs.get(id)).select("rev"));
+  if (!rows.length) throw new Conflict("Profilen ble endret et annet sted.");
+  revs.set(id, rows[0].rev);
+}
+export async function deleteCharacter(id) { check(await need().from("characters").delete().eq("id", id)); revs.delete(id); }
+
+// Sanntid: kaller fn med den nye raden når en karakter endres. Returnerer en funksjon som avslutter.
+export function watchCharacters(filter, fn) {
+  if (!client || !hasRev) return () => {};
+  const ch = client.channel(`characters:${filter}`)
+    .on("postgres_changes", { event: "*", schema: "public", table: "characters", filter }, (p) => fn(p.eventType, p.new, p.old))
+    .subscribe();
+  return () => client.removeChannel(ch);
+}
+
+// ---------- kampanjer ----------
+export async function myCampaigns(userId) {
+  const mem = check(await need().from("campaign_members").select("campaign_id, role, display_name").eq("user_id", userId));
+  if (!mem.length) return [];
+  const camps = check(await need().from("campaigns").select("id, name, invite_code, gm_id, created_at").in("id", mem.map((m) => m.campaign_id)));
+  return camps.map((c) => ({ ...c, role: mem.find((m) => m.campaign_id === c.id).role }))
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+}
+export async function createCampaign(name) {
+  const [c] = check(await need().from("campaigns").insert({ name }).select("id, name, invite_code, gm_id, created_at"));
+  return { ...c, role: "gm" };
+}
+export async function joinCampaign(code, name) { return check(await need().rpc("join_campaign", { code, name })); }
+
+// Alt spillederen trenger til mannskapsoversikten: kampanjen, medlemmene, karakterene og notatene.
+export async function fetchCrew(cid) {
+  const db = need();
+  const [camp, members, rows, notes] = await Promise.all([
+    db.from("campaigns").select("id, name, invite_code, gm_id").eq("id", cid).then(check),
+    db.from("campaign_members").select("user_id, role, display_name").eq("campaign_id", cid).then(check),
+    selectChars((q) => q.eq("campaign_id", cid)),
+    db.from("gm_notes").select("character_id, body").eq("campaign_id", cid).then(check),
+  ]);
+  return {
+    campaign: camp[0] || null, members,
+    chars: rows.map((r) => ({ ...toChar(r), ownerId: r.owner_id })),
+    notes: Object.fromEntries(notes.map((n) => [n.character_id ?? "", n.body])),
+  };
+}
+export async function gmAdjust(cid, ids, delta, note) {
+  return check(await need().rpc("gm_adjust_jante", { cid, char_ids: ids, delta, note }));
+}
+export async function gmEndSession(cid) { return check(await need().rpc("gm_end_session", { cid })); }
+export async function saveNote(cid, charId, body) {
+  check(await need().from("gm_notes").upsert({ campaign_id: cid, character_id: charId || null, body }, { onConflict: "campaign_id,character_id" }));
+}
