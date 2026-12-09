@@ -88,8 +88,10 @@ export function viewCampaigns() {
 }
 
 // ---------- mannskapet ----------
-export function viewCrew(id) {
+let sheetId = null;     // karakteren spillederen ser hele arket til, eller null for mannskapslista
+export function viewCrew(id, charId = null) {
   ctx.setBand(null);
+  sheetId = charId;
   if (!ctx.isCloud()) return needLogin();
   if (crewId !== id) {
     leave(); crewId = id;
@@ -136,6 +138,26 @@ function renderCrew() {
     app().innerHTML = `<section class="intro">${back}<h1>Mannskapet</h1><p>Fant ikke kampanjen, eller du er ikke spilleder i den.</p></section>`;
     return;
   }
+  if (sheetId) return renderSheet(c);
+  renderList(c);
+}
+
+// Hele arket til én karakter, bare til å lese. Oppdateres i sanntid som lista.
+function renderSheet(c) {
+  const ch = crew.chars.find((x) => x.id === sheetId);
+  const toList = [`#/kampanje/${c.id}`, c.name];
+  if (!ch) {
+    app().innerHTML = `<section class="intro"><a class="back" href="${toList[0]}">${esc(c.name)}</a><p>Karakteren er ikke med i kampanjen lenger.</p></section>`;
+    return;
+  }
+  let html;
+  try { html = ctx.sheetHtml(ch, { ro: true, back: toList, intro: `<p class="hint gm-ro">Du ser arket som spilleder. Bare ${esc(playerName(ch))} kan endre det.</p>` }); }
+  catch { html = `<section class="intro"><a class="back" href="${toList[0]}">${esc(c.name)}</a><p>Klarte ikke å vise arket. Profilen mangler noe.</p></section>`; }
+  keepScroll(() => { app().innerHTML = html; });
+}
+
+function renderList(c) {
+  const back = `<a class="back" href="#/kampanjer">Kampanjer</a>`;
   const chars = crew.chars.slice().sort((a, b) => (b.jante?.score ?? 0) - (a.jante?.score ?? 0) || a.name.localeCompare(b.name, "nb"));
   const players = crew.members.filter((m) => m.role === "player");
   const ready = cloud.gmReady();
@@ -184,7 +206,7 @@ function crewRow(ch) {
   return `<div class="crew-item" data-band="${j.band}">
     <div class="crew-row" role="row">
       <span class="crew-score roster-score" role="cell" aria-label="Avvik ${score}">${score}</span>
-      <span class="crew-who" role="cell"><strong>${label}</strong><small>${esc(playerName(ch))}, ${esc(species(ch.species)?.name ?? "")} ${esc(ch.cls ?? "")}</small></span>
+      <span class="crew-who" role="cell"><a href="#/kampanje/${crewId}/k/${ch.id}" aria-label="Se hele arket til ${label}"><strong>${label}</strong></a><small>${esc(playerName(ch))}, ${esc(species(ch.species)?.name ?? "")} ${esc(ch.cls ?? "")}</small></span>
       <span role="cell" data-l="Nivå">${ch.level ?? "–"}</span>
       <span role="cell" data-l="HP">${hp(ch)}</span>
       <span role="cell" data-l="Penger">${kr(ch.kr ?? 0)}${letters.length ? `<small>${letters.length} ubetalt${letters.length === 1 ? "" : "e"} brev</small>` : ""}</span>

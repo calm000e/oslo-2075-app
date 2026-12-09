@@ -253,6 +253,10 @@ p.campaign-pick { font-weight: 400; }
 .crew-item[data-band="slettet"] .crew-score { color: var(--neon); }
 .crew-score { font-size: 2rem; text-align: center; }
 .crew-who strong { display: block; font-size: 1.125rem; }
+.crew-who a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.pre { white-space: pre-wrap; margin: 0.5rem 0 0; }
+.sheet.readonly .inv li { grid-template-columns: 3.5rem 1fr; }
+.gm-ro { margin: 0.25rem 0 0.5rem; }
 .crew-row small { display: block; font-size: 0.8125rem; }
 .crew-band { font-weight: 600; }
 .crew-item[data-band="rod"] .crew-band, .crew-item[data-band="flagget"] .crew-band { color: var(--red); }

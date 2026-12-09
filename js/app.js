@@ -333,7 +333,7 @@ function viewWizard() {
   app().innerHTML = `<section class="wizard"><a class="back" href="#/">Profiler</a>${wizardNav()}<div class="wiz-body">${body}</div>${wizardButtons()}</section>`;
 }
 
-function janteBlock(ch) {
+function janteBlock(ch, ro = false) {
   const j = band(ch.jante.score); const rose = ch.jante.sessionMax > ch.jante.sessionStart;
   const cells = Array.from({ length: 11 }, (_, i) => `<span class="cell ${i <= ch.jante.score ? "lit" : ""} b-${band(i).band}" title="${i}: ${band(i).name}"></span>`).join("");
   const open = ch.jante.letters.filter((l) => !l.paid);
@@ -348,16 +348,16 @@ function janteBlock(ch) {
       ${j.band === "flagget" || j.band === "rod" || j.band === "slettet" ? `<span class="stamp">${j.name}</span>` : ""}
     </div>
     <div class="meter" role="img" aria-label="Avvik ${ch.jante.score} av 10">${cells}</div>
-    <div class="row jante-actions">
+    ${ro ? "" : `<div class="row jante-actions">
       <button class="btn" data-act="j-delta" data-delta="-1" aria-label="Senk avviket med 1">−1</button>
       <button class="btn" data-act="j-delta" data-delta="1" aria-label="Øk avviket med 1">+1</button>
       <select data-act="j-cause" aria-label="Legg til avvik med grunn"><option value="">Grunn …</option>${JANTE_CAUSES.map((c, i) => `<option value="${i}">${sign(c.delta)} ${c.label}</option>`).join("")}</select>
       <button class="btn" data-act="j-session">Avslutt økta</button>
-    </div>
+    </div>`}
     <p class="hint">${rose ? `Scoren har steget denne økta (høyeste: ${ch.jante.sessionMax}). Når økta avsluttes, kommer et brev fra Skatteetaten på ${kr(10 * ch.jante.sessionMax)}.` : "Scoren har ikke steget denne økta."}</p>
-    ${open.length ? `<div class="letters">${open.map((l) => `<div class="letter"><span>Brev fra Skatteetaten: ${kr(l.amount)}</span><button class="btn small" data-act="j-pay" data-id="${l.id}">Betal</button></div>`).join("")}
+    ${open.length ? `<div class="letters">${open.map((l) => `<div class="letter"><span>Brev fra Skatteetaten: ${kr(l.amount)}</span>${ro ? "" : `<button class="btn small" data-act="j-pay" data-id="${l.id}">Betal</button>`}</div>`).join("")}
       <p class="hint">Ubetalte bøter gir +1 avvik etter en uke.</p></div>` : ""}
-    <details><summary>Logg</summary><ul class="log">${ch.jante.log.slice().reverse().slice(0, 30).map((e) => `<li><span>${new Date(e.t).toLocaleDateString("nb-NO")}</span> <strong>${e.delta ? sign(e.delta) : "·"}</strong> ${esc(e.note)}</li>`).join("")}</ul></details>
+    <details ${ro ? "open" : ""}><summary>Logg</summary><ul class="log">${ch.jante.log.slice().reverse().slice(0, 30).map((e) => `<li><span>${new Date(e.t).toLocaleDateString("nb-NO")}</span> <strong>${e.delta ? sign(e.delta) : "·"}</strong> ${esc(e.note)}${ro && e.gm ? " <small>(spilleder)</small>" : ""}</li>`).join("")}</ul></details>
   </section>`;
 }
 
@@ -365,6 +365,12 @@ function viewSheet(id) {
   const ch = getChar(id);
   if (!ch) { app().innerHTML = `<p class="empty">Fant ikke karakteren. <a href="#/">Tilbake til profilene</a>.</p>`; setBand(null); return; }
   setBand(ch.jante.score);
+  app().innerHTML = sheetHtml(ch);
+}
+
+// Arket som HTML. Med ro (read-only) er alle knapper og felt borte; spillederen bruker det
+// til å se et helt ark fra mannskapsoversikten. back er lenken øverst: [href, tekst].
+function sheetHtml(ch, { ro = false, back = ["#/", "Profiler"], intro = "" } = {}) {
   const c = cls(ch.cls); const sp = species(ch.species); const b = bg(ch.background);
   const sc = abilityScores(ch); const prof = pb(ch.level); const skills = proficientSkills(ch);
   const feats = allFeats(ch); const hpMax = maxHp(ch); const hpNow = Math.max(0, hpMax - (ch.hpDamage || 0));
@@ -374,28 +380,29 @@ function viewSheet(id) {
   const canLevel = ch.level < 20;
   const catOpts = [...new Set(VAULT.items.map((i) => i.cat))].map((cat) => `<optgroup label="${esc(cat)}">${VAULT.items.map((it, i) => it.cat === cat ? `<option value="${i}">${esc(it.name)}${it.price ? ` (${esc(it.price)})` : ""}</option>` : "").join("")}</optgroup>`).join("");
 
-  app().innerHTML = `
-  <article class="sheet">
+  return `
+  <article class="sheet${ro ? " readonly" : ""}">
     <header class="sheet-head">
-      <a class="back" href="#/">Profiler</a>
+      <a class="back" href="${back[0]}">${esc(back[1])}</a>
+      ${intro}
       <h1 class="char-name">${esc(ch.name)}</h1>
       <p class="char-meta">${esc(sp.name)}, ${esc(ch.size)}. ${esc(ch.cls)} nivå ${ch.level}${sub ? `, ${esc(sub.name)}` : ""}. ${esc(b.name)}.${ch.player ? ` Spilles av ${esc(ch.player)}.` : ""}</p>
-      ${mode === "cloud" ? gm.campaignPicker(ch) : ""}
+      ${ro ? "" : `${mode === "cloud" ? gm.campaignPicker(ch) : ""}
       <div class="row">
         ${canLevel ? `<a class="btn primary" href="#/k/${ch.id}/niva">Nivå opp</a>` : ""}
         <button class="btn" data-act="share">Del lenke</button>
         <button class="btn" data-act="export">Eksporter</button>
         <button class="btn danger" data-act="delete">Slett</button>
-      </div>
+      </div>`}
     </header>
 
-    ${janteBlock(ch)}
+    ${janteBlock(ch, ro)}
 
     <section class="stats">
       <div class="stat"><span>HP</span><strong>${hpNow}/${hpMax}</strong>${ch.tempHp ? `<small>+${ch.tempHp} midlertidig</small>` : ""}
-        <div class="row tight"><button class="btn small" data-act="hp" data-d="-1" aria-label="Ta 1 skade">−</button><input class="num" type="number" value="1" min="1" id="hp-n" aria-label="Antall"><button class="btn small" data-act="hp" data-d="1" aria-label="Helbred 1">+</button></div>
-        <label class="mini">Midlertidig <input class="num" type="number" min="0" value="${ch.tempHp || 0}" data-act="field-num" data-field="tempHp"></label></div>
-      <div class="stat"><span>AC</span><input class="num big" type="number" min="0" value="${ch.ac}" data-act="field-num" data-field="ac" aria-label="Armor Class"></div>
+        ${ro ? "" : `<div class="row tight"><button class="btn small" data-act="hp" data-d="-1" aria-label="Ta 1 skade">−</button><input class="num" type="number" value="1" min="1" id="hp-n" aria-label="Antall"><button class="btn small" data-act="hp" data-d="1" aria-label="Helbred 1">+</button></div>
+        <label class="mini">Midlertidig <input class="num" type="number" min="0" value="${ch.tempHp || 0}" data-act="field-num" data-field="tempHp"></label>`}</div>
+      <div class="stat"><span>AC</span>${ro ? `<strong>${ch.ac}</strong>` : `<input class="num big" type="number" min="0" value="${ch.ac}" data-act="field-num" data-field="ac" aria-label="Armor Class">`}</div>
       <div class="stat"><span>Initiative</span><strong>${sign(init)}</strong></div>
       <div class="stat"><span>Speed</span><strong>${sp.speed} ft.</strong></div>
       <div class="stat"><span>Proficiency</span><strong>${sign(prof)}</strong></div>
@@ -435,27 +442,27 @@ function viewSheet(id) {
     <section class="block">
       <h2>Utstyr</h2>
       <div class="row money"><span>Penger: <strong>${kr(ch.kr)}</strong></span>
-        <input class="num" type="number" step="0.5" id="kr-n" value="10" aria-label="Beløp">
-        <button class="btn small" data-act="kr" data-d="1">Legg til</button><button class="btn small" data-act="kr" data-d="-1">Trekk fra</button></div>
+        ${ro ? "" : `<input class="num" type="number" step="0.5" id="kr-n" value="10" aria-label="Beløp">
+        <button class="btn small" data-act="kr" data-d="1">Legg til</button><button class="btn small" data-act="kr" data-d="-1">Trekk fra</button>`}</div>
       <ul class="inv">${ch.inventory.map((it, i) => `<li>
-        <input class="num" type="number" min="0" value="${it.qty}" data-act="inv-qty" data-i="${i}" aria-label="Antall ${esc(it.name)}">
+        ${ro ? `<span class="num">${it.qty}</span>` : `<input class="num" type="number" min="0" value="${it.qty}" data-act="inv-qty" data-i="${i}" aria-label="Antall ${esc(it.name)}">`}
         <span class="inv-name">${esc(it.name)}${it.note ? `<small>${esc(it.note)}</small>` : ""}</span>
-        <button class="btn small" data-act="inv-del" data-i="${i}" aria-label="Fjern ${esc(it.name)}">Fjern</button></li>`).join("") || `<li class="empty">Ingenting i sekken.</li>`}</ul>
-      <div class="row">
+        ${ro ? "" : `<button class="btn small" data-act="inv-del" data-i="${i}" aria-label="Fjern ${esc(it.name)}">Fjern</button>`}</li>`).join("") || `<li class="empty">Ingenting i sekken.</li>`}</ul>
+      ${ro ? "" : `<div class="row">
         <select id="cat-pick" aria-label="Utstyr fra lista"><option value="">Fra utstyrslista …</option>${catOpts}</select>
         <button class="btn small" data-act="inv-add-cat">Legg til</button>
       </div>
       <div class="row">
         <input id="inv-custom" placeholder="Noe annet" aria-label="Eget utstyr">
         <button class="btn small" data-act="inv-add-custom">Legg til</button>
-      </div>
+      </div>`}
     </section>
 
     <div class="cols">
       <section class="block"><h2>Trylleformler og angrep</h2>
-        <textarea data-act="field-text" data-field="spells" rows="8" placeholder="Trylleformler, angrep og annet du vil huske.">${esc(ch.spells)}</textarea></section>
+        ${ro ? `<p class="pre">${esc(ch.spells) || `<span class="hint">Ingenting skrevet.</span>`}</p>` : `<textarea data-act="field-text" data-field="spells" rows="8" placeholder="Trylleformler, angrep og annet du vil huske.">${esc(ch.spells)}</textarea>`}</section>
       <section class="block"><h2>Notater</h2>
-        <textarea data-act="field-text" data-field="notes" rows="8" placeholder="Hvem du skylder penger, hva du lovte, hvem som så deg.">${esc(ch.notes)}</textarea></section>
+        ${ro ? `<p class="pre">${esc(ch.notes) || `<span class="hint">Ingenting skrevet.</span>`}</p>` : `<textarea data-act="field-text" data-field="notes" rows="8" placeholder="Hvem du skylder penger, hva du lovte, hvem som så deg.">${esc(ch.notes)}</textarea>`}</section>
     </div>
   </article>`;
 }
@@ -728,7 +735,7 @@ function route(fresh = true) {
   else if (parts[0] === "del") viewShared(parts.slice(1).join("/"));
   else if (parts[0] === "logginn") viewLogin();
   else if (parts[0] === "kampanjer") gm.viewCampaigns();
-  else if (parts[0] === "kampanje") gm.viewCrew(parts[1]);
+  else if (parts[0] === "kampanje") gm.viewCrew(parts[1], parts[2] === "k" ? parts[3] : null);
   else viewList();
   if (fresh) { window.scrollTo(0, 0); $("#app").focus({ preventScroll: true }); } else window.scrollTo(0, y);
 }
@@ -747,7 +754,7 @@ function exitCloud() { unwatchOwn(); unwatchOwn = () => {}; gm.reset(); mode = "
 
 gm.init({
   isCloud: () => mode === "cloud", user: () => user, chars: () => cloudChars,
-  toast, setBand, rerender: () => route(false),
+  toast, setBand, rerender: () => route(false), sheetHtml,
 });
 route();
 (async () => {

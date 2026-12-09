@@ -48,3 +48,25 @@ test("spilleren kan ikke se andres karakterer eller spilleder-notater", async ({
   expect(notes.data).toEqual([]);
   expect(a.id).not.toBe(b.id);
 });
+
+test("spillederen ser hele arket til en spiller, uten å kunne endre det", async ({ user }) => {
+  const { gm, code } = await campaign(user);
+  const a = await joinWith(user, "a@test.no", code, "Ada", "Kari Nordmann");
+  await a.page.locator("textarea[data-field=notes]").fill("Skylder Per en tjeneste.");
+  await a.page.locator("textarea[data-field=notes]").blur();
+  await expect(a.page.locator("#save-state")).toHaveText("Lagret");
+
+  await gm.getByRole("link", { name: "Se hele arket til Kari Nordmann" }).click();
+  await expect(gm.locator(".char-name")).toHaveText("Kari Nordmann");
+  await expect(gm.locator(".gm-ro")).toContainText("Bare Ada kan endre det");
+  await expect(gm.locator(".sheet")).toContainText("Skylder Per en tjeneste.");
+  await expect(gm.locator(".sheet button, .sheet input, .sheet textarea, .sheet select")).toHaveCount(0);
+
+  // Sanntid: spilleren endrer, spillederens visning følger med.
+  await a.page.getByRole("button", { name: "Øk avviket med 1" }).click();
+  const score = await a.page.locator(".jante-num").textContent();
+  await expect(gm.locator(".jante-num")).toHaveText(score);
+
+  await gm.getByRole("link", { name: "Grünerløkka" }).click();
+  await expect(gm.locator(".crew-item")).toHaveCount(1);
+});
