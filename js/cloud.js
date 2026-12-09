@@ -191,3 +191,10 @@ export async function newInviteCode(cid) { return check(await need().rpc("gm_new
 export async function removePlayer(cid, player) { return check(await need().rpc("gm_remove_player", { cid, player })); }
 export async function leaveCampaign(cid) { return check(await need().rpc("leave_campaign", { cid })); }
 export async function setDisplayName(cid, name) { return check(await need().rpc("set_display_name", { cid, name })); }
+
+// ---------- øktlogg (supabase/006_sessions.sql) ----------
+export async function fetchSessions(cid) {
+  const res = await need().from("sessions").select("id, ended_at, summary").eq("campaign_id", cid).order("ended_at", { ascending: false });
+  if (res.error && missingTable(res.error)) throw new MissingSetup("Kjør supabase/006_sessions.sql i Supabase for å få øktloggen og fristen på bøtene.");
+  return check(res);
+}

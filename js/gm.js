@@ -11,6 +11,8 @@ let crew = null;        // { campaign, members, chars, notes }
 let crewError = "";
 let handouts = [];      // dokumentene i kampanjen som er åpen (spillederen ser alle, spilleren bare de delte)
 let handoutError = "";
+let sessions = [];      // tidligere økter (006_sessions.sql), nyeste først
+let sessionError = "";
 let handoutDraft = { id: null, title: "", body: "" };
 let lastResult = "";    // oppsummering etter en gruppehandling
 let unwatch = () => {};
@@ -39,7 +41,7 @@ export function reset() { campaigns = []; unwatchHandouts(); unwatchHandouts = (
 export function leave() {
   unwatch(); unwatch = () => {};
   crewId = null; crew = null; crewError = ""; lastResult = ""; renderWaiting = false; adminOpen = false;
-  handouts = []; handoutError = ""; handoutDraft = { id: null, title: "", body: "" };
+  handouts = []; handoutError = ""; handoutDraft = { id: null, title: "", body: "" }; sessions = []; sessionError = "";
   clearTimeout(refetchTimer);
   [...noteTimers.values()].forEach((t) => t.flush());
 }
@@ -126,10 +128,11 @@ export function viewCrew(id, charId = null) {
 function scheduleRefetch() { clearTimeout(refetchTimer); refetchTimer = setTimeout(refetch, 250); }
 async function refetch() {
   const id = crewId;
-  const [c, h] = await Promise.allSettled([cloud.fetchCrew(id), cloud.fetchHandouts(id)]);
+  const [c, h, s] = await Promise.allSettled([cloud.fetchCrew(id), cloud.fetchHandouts(id), cloud.fetchSessions(id)]);
   if (id !== crewId) return;
   if (c.status === "fulfilled") { crew = c.value; crewError = ""; } else crewError = c.reason.message;
   if (h.status === "fulfilled") { handouts = h.value; handoutError = ""; } else { handouts = []; handoutError = h.reason.message; }
+  if (s.status === "fulfilled") { sessions = s.value; sessionError = ""; } else { sessions = []; sessionError = s.reason.message; }
   if (typing()) renderWaiting = true; else renderCrew();
 }
 const keepScroll = (fn) => { const y = window.scrollY; fn(); window.scrollTo(0, y); };
@@ -178,6 +181,24 @@ function renderPlayer(c) {
       </article>`).join("") : `<p class="empty">Spillederen har ikke delt noe ennå.</p>`}
     ${playerSection(c)}`; });
 }
+
+// ---------- øktlogg ----------
+function sessionLine(r) {
+  const parts = [r.amount ? `brev på ${kr(r.amount)}` : "ingen brev"];
+  if (r.overdue) parts.push(`+${r.overdue} for ubetalt bot`);
+  return `${esc(r.name)}: ${parts.join(", ")}`;
+}
+function sessionSection() {
+  if (sessionError) return `<section class="block sessions"><h2>Tidligere økter</h2><p class="hint">${esc(sessionError)}</p></section>`;
+  return `<details class="block sessions" ${sessionsOpen ? "open" : ""}>
+    <summary>Tidligere økter (${sessions.length})</summary>
+    ${sessions.length ? `<ol class="plain session-list">${sessions.map((s) => `<li>
+      <strong>${new Date(s.ended_at).toLocaleDateString("nb-NO", { weekday: "short", day: "numeric", month: "short", year: "numeric" })}</strong>
+      <span>${(s.summary || []).map(sessionLine).join(". ") || "Ingen karakterer var med."}.</span></li>`).join("")}</ol>`
+      : `<p class="hint">Når du avslutter en økt, havner den her med hvem som fikk brev.</p>`}
+  </details>`;
+}
+let sessionsOpen = false;
 
 // ---------- styring av kampanjen ----------
 function adminSection(c, players) {
@@ -305,6 +326,8 @@ function renderList(c) {
 
     ${handoutSection()}
 
+    ${sessionSection()}
+
     ${adminSection(c, players)}
 
     <section class="block gm-camp-note">
@@ -397,10 +420,12 @@ document.addEventListener("click", (e) => {
     if (!confirm("Avslutte økta for hele mannskapet? Alle som steg i avvik, får brev fra Skatteetaten.")) return;
     run(el, async () => {
       const res = await cloud.gmEndSession(crewId);
-      const sent = res.filter((r) => r.amount); const none = res.filter((r) => !r.amount);
+      const sent = res.filter((r) => r.amount); const none = res.filter((r) => !r.amount); const late = res.filter((r) => r.overdue);
       lastResult = `<p><strong>Økta er avsluttet.</strong></p>
         ${sent.length ? `<ul class="plain">${sent.map((r) => `<li>${esc(r.name)}: brev fra Skatteetaten på ${kr(r.amount)}</li>`).join("")}</ul>` : ""}
-        ${none.length ? `<p>Ingen brev til ${none.map((r) => esc(r.name)).join(", ")}.</p>` : ""}`;
+        ${none.length ? `<p>Ingen brev til ${none.map((r) => esc(r.name)).join(", ")}.</p>` : ""}
+        ${late.length ? `<p>Ubetalte bøter i over en uke: ${late.map((r) => `${esc(r.name)} +${r.overdue}`).join(", ")}.</p>` : ""}`;
+      sessions = await cloud.fetchSessions(crewId).catch(() => sessions);
       ctx.toast(sent.length ? `Økta er over. ${sent.length} ${sent.length === 1 ? "brev" : "brev"} sendt.` : "Økta er over. Ingen brev denne gangen.");
       crew = await cloud.fetchCrew(crewId); renderCrew();
     });
@@ -483,6 +508,7 @@ document.addEventListener("input", (e) => {
 document.addEventListener("toggle", (e) => {
   const d = e.target;
   if (d.matches?.(".camp-admin")) { adminOpen = d.open; return; }
+  if (d.matches?.(".sessions")) { sessionsOpen = d.open; return; }
   if (!d.matches?.(".crew-more")) return;
   if (d.open) openDetails.add(d.dataset.id); else openDetails.delete(d.dataset.id);
 }, true);

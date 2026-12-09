@@ -68,35 +68,43 @@ end $$;
 
 -- Avslutter økta for alle i kampanjen. Steg scoren i løpet av økta, kommer et brev fra
 -- Skatteetaten på 10 kr × den høyeste scoren i økta, akkurat som på arket.
-create or replace function public.gm_end_session(cid uuid)
-returns jsonb language plpgsql security definer set search_path = public as $$
-declare
-  r record; j jsonb; score int; s_start int; s_max int; amount int; now_ms bigint; entry jsonb;
-  result jsonb := '[]'::jsonb;
-begin
-  if not public.is_gm(cid) then raise exception 'Bare spillederen kan gjøre dette.'; end if;
-  now_ms := (extract(epoch from clock_timestamp()) * 1000)::bigint;
-  for r in select id, data from characters where campaign_id = cid order by id for update loop
-    j := coalesce(r.data -> 'jante', '{}'::jsonb);
-    score := coalesce((j ->> 'score')::int, 0);
-    s_start := coalesce((j ->> 'sessionStart')::int, score);
-    s_max := coalesce((j ->> 'sessionMax')::int, score);
-    if s_max > s_start then
-      amount := 10 * s_max;
-      j := jsonb_set(j, '{letters}', coalesce(j -> 'letters', '[]'::jsonb) || jsonb_build_array(
-        jsonb_build_object('id', gen_random_uuid()::text, 'amount', amount, 'paid', false, 't', now_ms)));
-      entry := jsonb_build_object('t', now_ms, 'delta', 0, 'note', format('Økta er over. Brev fra Skatteetaten: %s kr', amount), 'gm', true);
-    else
-      amount := null;
-      entry := jsonb_build_object('t', now_ms, 'delta', 0, 'note', 'Økta er over. Ingen brev.', 'gm', true);
-    end if;
-    j := j || jsonb_build_object('sessionStart', score, 'sessionMax', score,
-      'log', coalesce(j -> 'log', '[]'::jsonb) || jsonb_build_array(entry));
-    update characters set data = jsonb_set(r.data, '{jante}', j) where id = r.id;
-    result := result || jsonb_build_array(jsonb_build_object('id', r.id, 'name', r.data ->> 'name', 'amount', amount));
-  end loop;
-  return result;
-end $$;
+-- 006_sessions.sql lager en nyere utgave (med øktlogg og ubetalte bøter). Denne lages derfor bare hvis
+-- funksjonen ikke finnes fra før, så det å kjøre denne fila på nytt ikke tar den nyere utgaven tilbake.
+do $guard$ begin
+  if to_regprocedure('public.gm_end_session(uuid)') is null then
+    execute $fn$
+    create or replace function public.gm_end_session(cid uuid)
+    returns jsonb language plpgsql security definer set search_path = public as $$
+    declare
+      r record; j jsonb; score int; s_start int; s_max int; amount int; now_ms bigint; entry jsonb;
+      result jsonb := '[]'::jsonb;
+    begin
+      if not public.is_gm(cid) then raise exception 'Bare spillederen kan gjøre dette.'; end if;
+      now_ms := (extract(epoch from clock_timestamp()) * 1000)::bigint;
+      for r in select id, data from characters where campaign_id = cid order by id for update loop
+        j := coalesce(r.data -> 'jante', '{}'::jsonb);
+        score := coalesce((j ->> 'score')::int, 0);
+        s_start := coalesce((j ->> 'sessionStart')::int, score);
+        s_max := coalesce((j ->> 'sessionMax')::int, score);
+        if s_max > s_start then
+          amount := 10 * s_max;
+          j := jsonb_set(j, '{letters}', coalesce(j -> 'letters', '[]'::jsonb) || jsonb_build_array(
+            jsonb_build_object('id', gen_random_uuid()::text, 'amount', amount, 'paid', false, 't', now_ms)));
+          entry := jsonb_build_object('t', now_ms, 'delta', 0, 'note', format('Økta er over. Brev fra Skatteetaten: %s kr', amount), 'gm', true);
+        else
+          amount := null;
+          entry := jsonb_build_object('t', now_ms, 'delta', 0, 'note', 'Økta er over. Ingen brev.', 'gm', true);
+        end if;
+        j := j || jsonb_build_object('sessionStart', score, 'sessionMax', score,
+          'log', coalesce(j -> 'log', '[]'::jsonb) || jsonb_build_array(entry));
+        update characters set data = jsonb_set(r.data, '{jante}', j) where id = r.id;
+        result := result || jsonb_build_array(jsonb_build_object('id', r.id, 'name', r.data ->> 'name', 'amount', amount));
+      end loop;
+      return result;
+    end $$;
+    $fn$;
+  end if;
+end $guard$;
 
 revoke execute on function public.gm_adjust_jante(uuid, uuid[], int, text) from public, anon;
 revoke execute on function public.gm_end_session(uuid) from public, anon;

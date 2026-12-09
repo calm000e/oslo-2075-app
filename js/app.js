@@ -28,6 +28,7 @@ function writeLocal(list) {
 function loadAll() { return mode === "cloud" ? cloudChars : readLocal(); }
 function saveAll(list) { if (mode === "cloud") cloudChars = list; else writeLocal(list); }
 const getChar = (id) => loadAll().find((c) => c.id === id);
+const WEEK = 7 * 24 * 3600 * 1000;
 const pending = new Map(); // id → ventende lagring (venter 600 ms på flere endringer)
 const saving = new Map();  // id → lagring som er på vei, så to lagringer av samme karakter aldri krysser hverandre
 function putChar(ch) {
@@ -356,7 +357,7 @@ function janteBlock(ch, ro = false) {
     </div>`}
     <p class="hint">${rose ? `Scoren har steget denne økta (høyeste: ${ch.jante.sessionMax}). Når økta avsluttes, kommer et brev fra Skatteetaten på ${kr(10 * ch.jante.sessionMax)}.` : "Scoren har ikke steget denne økta."}</p>
     ${open.length ? `<div class="letters">${open.map((l) => `<div class="letter"><span>Brev fra Skatteetaten: ${kr(l.amount)}</span>${ro ? "" : `<button class="btn small" data-act="j-pay" data-id="${l.id}">Betal</button>`}</div>`).join("")}
-      <p class="hint">Ubetalte bøter gir +1 avvik etter en uke.</p></div>` : ""}
+      <p class="hint">En bot som fortsatt er ubetalt en uke etter, gir +1 avvik når økta avsluttes.</p></div>` : ""}
     <details ${ro ? "open" : ""}><summary>Logg</summary><ul class="log">${ch.jante.log.slice().reverse().slice(0, 30).map((e) => `<li><span>${new Date(e.t).toLocaleDateString("nb-NO")}</span> <strong>${e.delta ? sign(e.delta) : "·"}</strong> ${esc(e.note)}${ro && e.gm ? " <small>(spilleder)</small>" : ""}</li>`).join("")}</ul></details>
   </section>`;
 }
@@ -637,6 +638,15 @@ document.addEventListener("click", (e) => {
       j.log.push({ t: Date.now(), delta: 0, note: `Økta er over. Brev fra Skatteetaten: ${kr(amount)}` });
       toast(`Brev fra Skatteetaten: ${kr(amount)}`);
     } else { j.log.push({ t: Date.now(), delta: 0, note: "Økta er over. Ingen brev." }); toast("Økta er over. Ingen brev denne gangen."); }
+    // Samme regel som gm_end_session i supabase/006_sessions.sql: et brev som har ligget ubetalt
+    // i mer enn en uke, gir +1 avvik, én gang per brev.
+    const late = j.letters.filter((l) => !l.paid && !l.overdue && l.t < Date.now() - WEEK);
+    if (late.length) {
+      late.forEach((l) => { l.overdue = true; });
+      const before = j.score; j.score = Math.min(10, j.score + late.length);
+      j.log.push({ t: Date.now(), delta: j.score - before, note: late.length === 1 ? "Ubetalt bot i over en uke" : `${late.length} ubetalte bøter i over en uke` });
+      toast(`${late.length === 1 ? "En bot" : `${late.length} bøter`} har ligget ubetalt i over en uke: +${j.score - before} avvik.`);
+    }
     j.sessionStart = j.score; j.sessionMax = j.score;
   });
   else if (act === "j-pay") update(id, (ch) => {
