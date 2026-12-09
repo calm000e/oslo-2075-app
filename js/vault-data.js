@@ -1227,16 +1227,16 @@ export const VAULT = {
   ]
  },
  "species_flavor": {
-  "Aasimar": "Modellborger: Fondets utstillingsbarn, redigert for å utstråle tillit. Lysimplantater og helende nanitter",
-  "Dragonborn": "Ormeham: full kroppsprotese med innebygd våpen i stedet for pust",
+  "Aasimar": "Fondets utstillingsbarn, redigert for å utstråle tillit. Lysimplantater og helende nanitter",
+  "Dragonborn": "Full kroppsprotese med innebygd våpen i stedet for pust",
   "Dwarf": "Bygd for å grave ut Datasentrene i fjellet. Tåler gift og ser i mørket",
   "Elf": "Designerbarn fra vestkanten, genredigert for skjønnhet og et langt liv. Trenger knapt søvn",
   "Gnome": "Pionerbarn fra de første intelligensredigeringene på 2040-tallet",
   "Goliath": "Bygd for stormene på Oljeplattformene. Stor, sterk og arbeidsløs siden oljen tok slutt",
-  "Halfling": "Kapselfolk, redigert for å være små nok til Fondets mikroleiligheter. Kvikke og heldige",
-  "Human": "Uredigert. Helt vanlig, i hvert fall på papiret",
+  "Halfling": "Redigert for å være små nok til Fondets mikroleiligheter. Kvikke og heldige",
+  "Human": "Helt vanlige, i hvert fall på papiret",
   "Orc": "Forsterket for tungt arbeid og sikkerhet i Fondets tjeneste. Gir seg ikke",
-  "Tiefling": "Glitchbarn: redigeringer som gikk galt. Synlige merker og en kropp som tåler varme"
+  "Tiefling": "Redigeringer som gikk galt. Synlige merker og en kropp som tåler varme"
  },
  "modellborger": [
   {
