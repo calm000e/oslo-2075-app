@@ -337,3 +337,12 @@ body[data-band="slettet"] .btn.danger { color: #ff8a93; }
   .topbar, .foot, .btn, .jante-actions, #toast, .back { display: none !important; }
   body { background: #fff; }
 }
+
+/* ---------- dokumenter ---------- */
+.handout-list { list-style: none; padding: 0; margin: 0.75rem 0; }
+.handout { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; justify-content: space-between; align-items: center; padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
+.handout-main strong { display: block; }
+.handout-main small { color: var(--muted); }
+.handout-form { margin-top: 1rem; }
+.handout-form h3 { margin-top: 0; }
+.handout-doc h2 { margin-bottom: 0.25rem; }

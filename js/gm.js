@@ -2,27 +2,44 @@
 // Alt som er hemmelig, ligger bare i databasen (gm_notes). Ingenting her er hemmelig i seg selv.
 import * as cloud from "./cloud.js";
 import { JANTE_CAUSES } from "./rules.js";
-import { $, esc, sign, band, kr, maxHp, species } from "./calc.js";
+import { $, esc, md, sign, band, kr, maxHp, species } from "./calc.js";
 
 let ctx = null;
 let campaigns = [];
 let crewId = null;
 let crew = null;        // { campaign, members, chars, notes }
 let crewError = "";
+let handouts = [];      // dokumentene i kampanjen som er åpen (spillederen ser alle, spilleren bare de delte)
+let handoutError = "";
+let handoutDraft = { id: null, title: "", body: "" };
 let lastResult = "";    // oppsummering etter en gruppehandling
 let unwatch = () => {};
+let unwatchHandouts = () => {};
 let refetchTimer = null;
 let renderWaiting = false;
 const noteTimers = new Map();
+const seenUnlock = new Map(); // dokument-id → unlocked_at vi har sett, så et varsel bare kommer én gang
 
 export function init(c) { ctx = c; }
 export async function loadCampaigns() {
   try { campaigns = await cloud.myCampaigns(ctx.user().id); } catch { campaigns = []; }
+  unwatchHandouts(); unwatchHandouts = cloud.watchHandouts(onHandoutChange);
 }
-export function reset() { campaigns = []; leave(); }
+// Sanntid for dokumenter: oppdater siden som er åpen, og si fra til spilleren når noe nytt er delt.
+function onHandoutChange(type, row) {
+  if (row?.campaign_id && row.campaign_id === crewId) scheduleRefetch();
+  else if (type === "DELETE" && crewId) scheduleRefetch();
+  if (type === "DELETE" || !row?.unlocked_at) return;
+  const camp = campaigns.find((c) => c.id === row.campaign_id);
+  if (!camp || camp.role === "gm" || seenUnlock.get(row.id) === row.unlocked_at) return;
+  seenUnlock.set(row.id, row.unlocked_at);
+  if (row.campaign_id !== crewId && Date.now() - Date.parse(row.unlocked_at) < 5 * 60_000) ctx.toast(`Nytt dokument fra spillederen: ${row.title}. Du finner det under Kampanjer.`);
+}
+export function reset() { campaigns = []; unwatchHandouts(); unwatchHandouts = () => {}; leave(); }
 export function leave() {
   unwatch(); unwatch = () => {};
   crewId = null; crew = null; crewError = ""; lastResult = ""; renderWaiting = false;
+  handouts = []; handoutError = ""; handoutDraft = { id: null, title: "", body: "" };
   clearTimeout(refetchTimer);
   [...noteTimers.values()].forEach((t) => t.flush());
 }
@@ -68,7 +85,7 @@ export function viewCampaigns() {
           <span class="code-label">Kode</span> <strong class="code">${esc(c.invite_code)}</strong>
           <button class="btn small" data-act="gm-copy" data-code="${esc(c.invite_code)}">Kopier</button>
           <a class="btn primary small" href="#/kampanje/${c.id}">Mannskapet</a>
-        </div>` : ""}
+        </div>` : `<div class="camp-side"><a class="btn small" href="#/kampanje/${c.id}">Dokumenter</a></div>`}
       </li>`;
     }).join("")}</ul>` : `<p class="empty">Du er ikke med i noen kampanje ennå.</p>`}
     <div class="cols camp-forms">
@@ -109,8 +126,10 @@ export function viewCrew(id, charId = null) {
 function scheduleRefetch() { clearTimeout(refetchTimer); refetchTimer = setTimeout(refetch, 250); }
 async function refetch() {
   const id = crewId;
-  try { const data = await cloud.fetchCrew(id); if (id !== crewId) return; crew = data; crewError = ""; }
-  catch (err) { if (id !== crewId) return; crewError = err.message; }
+  const [c, h] = await Promise.allSettled([cloud.fetchCrew(id), cloud.fetchHandouts(id)]);
+  if (id !== crewId) return;
+  if (c.status === "fulfilled") { crew = c.value; crewError = ""; } else crewError = c.reason.message;
+  if (h.status === "fulfilled") { handouts = h.value; handoutError = ""; } else { handouts = []; handoutError = h.reason.message; }
   if (typing()) renderWaiting = true; else renderCrew();
 }
 const keepScroll = (fn) => { const y = window.scrollY; fn(); window.scrollTo(0, y); };
@@ -130,16 +149,69 @@ function renderCrew() {
   renderWaiting = false;
   const back = `<a class="back" href="#/kampanjer">Kampanjer</a>`;
   if (!crew) {
-    app().innerHTML = `<section class="intro">${back}<p class="${crewError ? "" : "empty"}">${crewError ? esc(crewError) : "Henter mannskapet …"}</p></section>`;
+    app().innerHTML = `<section class="intro">${back}<p class="${crewError ? "" : "empty"}">${crewError ? esc(crewError) : "Henter kampanjen …"}</p></section>`;
     return;
   }
   const c = crew.campaign;
-  if (!c || c.gm_id !== ctx.user().id) {
-    app().innerHTML = `<section class="intro">${back}<h1>Mannskapet</h1><p>Fant ikke kampanjen, eller du er ikke spilleder i den.</p></section>`;
+  if (!c) {
+    app().innerHTML = `<section class="intro">${back}<h1>Kampanjen</h1><p>Fant ikke kampanjen. Kanskje den er slettet, eller du er ikke med i den lenger.</p></section>`;
     return;
   }
+  if (c.gm_id !== ctx.user().id) return renderPlayer(c);
   if (sheetId) return renderSheet(c);
   renderList(c);
+}
+
+// Det spilleren ser av kampanjen: dokumentene som er delt med hele mannskapet eller med hen.
+function renderPlayer(c) {
+  const list = handouts.slice().sort((a, b) => (a.unlocked_at < b.unlocked_at ? 1 : -1));
+  keepScroll(() => { app().innerHTML = `
+    <section class="intro">
+      <a class="back" href="#/kampanjer">Kampanjer</a>
+      <h1>${esc(c.name)}</h1>
+      <p>Dokumenter fra spillederen. Nye dukker opp her så snart de blir delt.</p>
+    </section>
+    ${list.length ? list.map((h) => `<article class="block handout-doc">
+        <h2>${esc(h.title)}</h2>
+        <p class="hint">${h.for_user ? "Bare til deg" : "Til hele mannskapet"}, ${new Date(h.unlocked_at).toLocaleDateString("nb-NO")}.</p>
+        <div class="pre">${md(h.body)}</div>
+      </article>`).join("") : `<p class="empty">Spillederen har ikke delt noe ennå.</p>`}`; });
+}
+
+// ---------- dokumenter, for spillederen ----------
+function handoutStatus(h) {
+  if (!h.unlocked_at) return "Låst. Bare du ser det.";
+  const who = h.for_user ? `Delt med ${esc(crew.members.find((m) => m.user_id === h.for_user)?.display_name || "en spiller")}` : "Delt med hele mannskapet";
+  return `${who}, ${new Date(h.unlocked_at).toLocaleDateString("nb-NO")}.`;
+}
+function handoutSection() {
+  const players = crew.members.filter((m) => m.role === "player");
+  const d = handoutDraft;
+  return `<section class="block handouts" aria-labelledby="handouts-h">
+    <h2 id="handouts-h">Dokumenter</h2>
+    <p class="hint">Brev, kart og annet du vil gi spillerne. De ser et dokument først når du deler det.</p>
+    ${handoutError ? `<p class="panel warn">${esc(handoutError)}</p>` : `
+    ${handouts.length ? `<ul class="handout-list">${handouts.map((h) => `<li class="handout" data-id="${h.id}">
+        <div class="handout-main"><strong>${esc(h.title)}</strong><small>${handoutStatus(h)}</small></div>
+        <div class="row tight">
+          <select data-act="gm-h-share" data-id="${h.id}" aria-label="Hvem ser ${esc(h.title)}">
+            <option value="" ${h.unlocked_at ? "" : "selected"}>Låst</option>
+            <option value="all" ${h.unlocked_at && !h.for_user ? "selected" : ""}>Hele mannskapet</option>
+            ${players.map((m) => `<option value="${m.user_id}" ${h.unlocked_at && h.for_user === m.user_id ? "selected" : ""}>Bare ${esc(m.display_name || "spiller uten navn")}</option>`).join("")}
+          </select>
+          <button class="btn small" data-act="gm-h-edit" data-id="${h.id}">Rediger</button>
+          <button class="btn small danger" data-act="gm-h-del" data-id="${h.id}">Slett</button>
+        </div></li>`).join("")}</ul>` : `<p class="empty">Ingen dokumenter ennå.</p>`}
+    <form class="panel handout-form" data-gm-form="handout">
+      <h3>${d.id ? "Rediger dokumentet" : "Nytt dokument"}</h3>
+      <label class="field"><span>Tittel</span><input name="title" data-h-field="title" required maxlength="120" value="${esc(d.title)}" autocomplete="off"></label>
+      <label class="field"><span>Tekst</span><textarea name="body" data-h-field="body" rows="6" maxlength="20000" placeholder="Det spillerne får lese. **fet**, *kursiv* og - for punkter virker.">${esc(d.body)}</textarea></label>
+      <div class="row">
+        <button class="btn primary" type="submit">${d.id ? "Lagre endringene" : "Lagre som låst"}</button>
+        ${d.id ? `<button class="btn" type="button" data-act="gm-h-cancel">Avbryt</button>` : ""}
+      </div>
+    </form>`}
+  </section>`;
 }
 
 // Hele arket til én karakter, bare til å lese. Oppdateres i sanntid som lista.
@@ -190,6 +262,8 @@ function renderList(c) {
       </div>
       ${chars.map(crewRow).join("")}
     </div>` : `<p class="empty">Ingen karakterer ennå. Når spillerne har brukt koden, velger de kampanjen øverst på arket sitt.</p>`}
+
+    ${handoutSection()}
 
     <section class="block gm-camp-note">
       <h2>Notat for kampanjen</h2>
@@ -290,12 +364,45 @@ document.addEventListener("click", (e) => {
     });
   }
   else if (act === "gm-dismiss") { lastResult = ""; renderCrew(); }
+  else if (act === "gm-h-edit") {
+    const h = handouts.find((x) => x.id === el.dataset.id); if (!h) return;
+    handoutDraft = { id: h.id, title: h.title, body: h.body }; renderCrew();
+    $(".handout-form [name=title]")?.focus();
+  }
+  else if (act === "gm-h-cancel") { handoutDraft = { id: null, title: "", body: "" }; renderCrew(); }
+  else if (act === "gm-h-del") {
+    const h = handouts.find((x) => x.id === el.dataset.id); if (!h) return;
+    if (!confirm(`Slette «${h.title}»? ${h.unlocked_at ? "Spillerne mister det også. " : ""}Det kan ikke angres.`)) return;
+    run(el, async () => {
+      await cloud.deleteHandout(h.id);
+      handouts = handouts.filter((x) => x.id !== h.id);
+      if (handoutDraft.id === h.id) handoutDraft = { id: null, title: "", body: "" };
+      renderCrew();
+    });
+  }
 });
 
 document.addEventListener("change", (e) => {
+  const share = e.target.closest("[data-act='gm-h-share']");
+  if (share) {
+    const v = share.value; const id = share.dataset.id;
+    run(share, async () => {
+      const row = await cloud.shareHandout(id, v !== "", v === "all" || v === "" ? null : v);
+      handouts = handouts.map((x) => (x.id === id ? row : x));
+      ctx.toast(v === "" ? "Dokumentet er låst igjen." : `«${row.title}» er delt.`);
+      renderCrew();
+    });
+    return;
+  }
   const el = e.target.closest("[data-act='gm-cause']"); if (!el || el.value === "") return;
   const c = JANTE_CAUSES[Number(el.value)];
   adjust(el, [el.dataset.id], c.delta, c.label);
+});
+
+// Utkastet til et dokument huskes mens du skriver, så det ikke forsvinner når siden tegnes på nytt.
+document.addEventListener("input", (e) => {
+  const el = e.target.closest("[data-h-field]"); if (!el) return;
+  handoutDraft[el.dataset.hField] = el.value;
 });
 
 document.addEventListener("toggle", (e) => {
@@ -323,6 +430,17 @@ document.addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = new FormData(form); const btn = form.querySelector("button[type=submit]");
   await run(btn, async () => {
+    if (form.dataset.gmForm === "handout") {
+      const title = String(f.get("title")).trim(); const body = String(f.get("body") || "");
+      if (!title) { ctx.toast("Gi dokumentet en tittel."); return; }
+      const row = await cloud.saveHandout({ id: handoutDraft.id, campaign_id: crewId, title, body });
+      handouts = handoutDraft.id ? handouts.map((x) => (x.id === row.id ? row : x)) : [row, ...handouts];
+      ctx.toast(handoutDraft.id ? "Dokumentet er lagret." : "Dokumentet er lagret og låst. Del det når du vil.");
+      handoutDraft = { id: null, title: "", body: "" };
+      document.activeElement?.blur();
+      renderCrew();
+      return;
+    }
     if (form.dataset.gmForm === "create") {
       const c = await cloud.createCampaign(String(f.get("name")).trim());
       campaigns.unshift(c);

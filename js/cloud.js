@@ -144,3 +144,32 @@ export async function gmEndSession(cid) { return check(await need().rpc("gm_end_
 export async function saveNote(cid, charId, body) {
   check(await need().from("gm_notes").upsert({ campaign_id: cid, character_id: charId || null, body }, { onConflict: "campaign_id,character_id" }));
 }
+
+// ---------- dokumenter (supabase/004_handouts.sql) ----------
+// Spillederen ser alle dokumentene i kampanjen; en spiller ser bare de som er delt med alle eller med hen.
+const HANDOUT_COLS = "id, campaign_id, title, body, for_user, unlocked_at, updated_at";
+export class MissingSetup extends Error {}
+const missingTable = (err) => /does not exist|could not find the table|schema cache/i.test(err?.message || "");
+export async function fetchHandouts(cid) {
+  const res = await need().from("handouts").select(HANDOUT_COLS).eq("campaign_id", cid).order("updated_at", { ascending: false });
+  if (res.error && missingTable(res.error)) throw new MissingSetup("Databasen mangler dokument-oppsettet. Kjør supabase/004_handouts.sql i Supabase.");
+  return check(res);
+}
+export async function saveHandout(h) {
+  const row = { campaign_id: h.campaign_id, title: h.title, body: h.body };
+  if (h.id) return check(await need().from("handouts").update(row).eq("id", h.id).select(HANDOUT_COLS))[0];
+  return check(await need().from("handouts").insert(row).select(HANDOUT_COLS))[0];
+}
+// forUser: null = hele mannskapet. unlocked: false låser dokumentet igjen.
+export async function shareHandout(id, unlocked, forUser = null) {
+  const row = { unlocked_at: unlocked ? new Date().toISOString() : null, for_user: forUser };
+  return check(await need().from("handouts").update(row).eq("id", id).select(HANDOUT_COLS))[0];
+}
+export async function deleteHandout(id) { check(await need().from("handouts").delete().eq("id", id)); }
+export function watchHandouts(fn) {
+  if (!client) return () => {};
+  const ch = client.channel("handouts")
+    .on("postgres_changes", { event: "*", schema: "public", table: "handouts" }, (p) => fn(p.eventType, p.new, p.old))
+    .subscribe();
+  return () => client.removeChannel(ch);
+}

@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "npm run test:sql && npm run test:e2e",
-    "test:sql": "node --test sql/",
+    "test:sql": "node --test sql/*.test.js",
     "test:e2e": "playwright test"
   },
   "devDependencies": {
