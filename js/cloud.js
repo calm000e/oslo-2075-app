@@ -31,6 +31,11 @@ function norsk(msg = "") {
   if (m.includes("fetch")) return "Får ikke kontakt med serveren. Sjekk nettet og prøv igjen.";
   if (m.includes("could not find the function") || m.includes("no unique or exclusion constraint")) return "Databasen mangler spilleder-oppsettet. Kjør supabase/002_gm.sql i Supabase.";
   if (m.includes("row-level security")) return "Du har ikke lov til å gjøre dette.";
+  if (m.includes("permission denied")) return "Databasen mangler tilganger. Kjør den nyeste fila i supabase/ i Supabase.";
+  if (m.includes("jwt expired") || m.includes("invalid jwt") || m.includes("refresh token")) return "Innloggingen har gått ut. Logg inn på nytt.";
+  if (m.includes("duplicate key")) return "Det finnes allerede noe med samme id. Prøv igjen.";
+  if (m.includes("violates check constraint")) return "Noe av det du skrev, er for langt eller tomt.";
+  if (m.includes("networkerror") || m.includes("network request failed") || m.includes("load failed")) return "Får ikke kontakt med serveren. Sjekk nettet og prøv igjen.";
   return msg;
 }
 

@@ -532,15 +532,37 @@ function viewShared(data) {
 let sharedPending = null;
 
 // ---------- hendelser ----------
+// fn endrer karakteren. Returnerer den false, ble ingenting endret, og da lagres ingenting.
 function update(id, fn, rerender = true) {
-  const ch = getChar(id); if (!ch) return; fn(ch); putChar(ch); if (rerender) route(false);
+  const ch = getChar(id); if (!ch) return;
+  if (fn(ch) === false) return;
+  putChar(ch); if (rerender) route(false);
 }
+// En kopi fra fil eller delt lenke blir en ny profil: ny id, og ikke med i noen kampanje.
+const asNewCopy = (ch) => { const { campaignId, ...rest } = ch; return { ...rest, id: uid() }; };
 function currentId() { return location.hash.split("/")[2]; }
 function janteChange(ch, delta, note) {
   const before = ch.jante.score;
   ch.jante.score = Math.max(0, Math.min(10, before + delta));
   ch.jante.sessionMax = Math.max(ch.jante.sessionMax, ch.jante.score);
   ch.jante.log.push({ t: Date.now(), delta: ch.jante.score - before, note });
+}
+// Flytter profilene fra nettleseren til kontoen. En profil fjernes fra nettleseren først når
+// serveren har tatt imot den, så ingenting forsvinner hvis lagringen feiler.
+async function migrate(btn) {
+  btn.disabled = true;
+  const local = readLocal(); const moved = new Set(); let failed = "";
+  for (const old of local) {
+    const ch = { ...asNewCopy(old), updated: Date.now() };
+    // Sanntid kan ha lagt den inn allerede før lagringen svarte.
+    try { await cloud.saveCharacter(ch); if (!getChar(ch.id)) cloudChars.unshift(ch); moved.add(old.id); }
+    catch (err) { failed = err.message; }
+  }
+  writeLocal(readLocal().filter((c) => !moved.has(c.id)));
+  const n = moved.size;
+  if (failed) toast(`Flyttet ${n} av ${local.length}. Resten ligger fortsatt i nettleseren. ${failed}`);
+  else toast(`Flyttet ${n} ${n === 1 ? "profil" : "profiler"} til kontoen.`);
+  route(false);
 }
 function download(name, text) {
   const a = document.createElement("a");
@@ -570,8 +592,9 @@ document.addEventListener("click", (e) => {
     j.sessionStart = j.score; j.sessionMax = j.score;
   });
   else if (act === "j-pay") update(id, (ch) => {
-    const l = ch.jante.letters.find((x) => x.id === el.dataset.id);
-    if (ch.kr < l.amount) { toast(`Du har ikke nok penger. Det mangler ${kr(l.amount - ch.kr)}.`); return; }
+    const l = ch.jante.letters.find((x) => x.id === el.dataset.id && !x.paid);
+    if (!l) { toast("Brevet er allerede betalt."); return false; }
+    if (ch.kr < l.amount) { toast(`Du har ikke nok penger. Det mangler ${kr(l.amount - ch.kr)}.`); return false; }
     ch.kr -= l.amount; l.paid = true; ch.jante.log.push({ t: Date.now(), delta: 0, note: `Betalte ${kr(l.amount)} til Skatteetaten` });
   });
   else if (act === "hp") update(id, (ch) => {
@@ -591,12 +614,8 @@ document.addEventListener("click", (e) => {
   }
   else if (act === "delete") { const ch = getChar(id); if (confirm(`Slette ${ch.name}? Det kan ikke angres, med mindre du har eksportert profilen.`)) { removeChar(id); location.hash = "#/"; } }
   else if (act === "logout") { cloud.signOut().then(() => exitCloud()); }
-  else if (act === "migrate") {
-    const local = readLocal(); const ids = new Set(cloudChars.map((c) => c.id));
-    local.forEach((ch) => putChar(ids.has(ch.id) ? { ...ch, id: uid() } : ch));
-    writeLocal([]); toast(`Flyttet ${local.length} ${local.length === 1 ? "profil" : "profiler"} til kontoen.`); route(false);
-  }
-  else if (act === "save-shared" && sharedPending) { const ch = { ...sharedPending, id: uid() }; putChar(ch); sharedPending = null; location.hash = `#/k/${ch.id}`; }
+  else if (act === "migrate") migrate(el);
+  else if (act === "save-shared" && sharedPending) { const ch = asNewCopy(sharedPending); putChar(ch); sharedPending = null; location.hash = `#/k/${ch.id}`; }
 });
 
 document.addEventListener("change", (e) => {
@@ -630,7 +649,8 @@ document.addEventListener("change", (e) => {
     const file = el.files[0]; if (!file) return;
     file.text().then((t) => {
       try { const data = JSON.parse(t); const arr = Array.isArray(data) ? data : [data];
-        arr.forEach((ch) => { if (!ch.name || !ch.cls) throw new Error(); putChar({ ...ch, id: getChar(ch.id) ? uid() : ch.id }); });
+        if (!arr.every((ch) => ch && ch.name && ch.cls && ch.jante)) throw new Error();
+        arr.forEach((ch) => putChar(asNewCopy(ch)));
         toast(`Importerte ${arr.length} ${arr.length === 1 ? "profil" : "profiler"}.`); route();
       } catch { toast("Fila er ikke en profil fra Oslo 2075."); }
     });

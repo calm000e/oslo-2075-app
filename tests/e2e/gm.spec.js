@@ -1,29 +1,4 @@
-import { test, expect, createCharacter } from "./fixtures.js";
-
-// Lager en kampanje som spilleder og returnerer { gm, code, campaignId }.
-export async function campaign(user, name = "Grünerløkka") {
-  const gm = await user("gm@test.no");
-  await gm.goto("/#/kampanjer");
-  await gm.getByLabel("Navnet på kampanjen").fill(name);
-  await gm.getByRole("button", { name: "Lag kampanjen" }).click();
-  const code = (await gm.locator(".camp .code").first().textContent()).trim();
-  await gm.getByRole("link", { name: "Mannskapet" }).click();
-  const campaignId = gm.url().split("/kampanje/")[1];
-  return { gm, code, campaignId };
-}
-
-export async function joinWith(user, email, code, playerName, charName) {
-  const p = await user(email);
-  await p.goto("/#/kampanjer");
-  await p.getByLabel("Koden fra spillederen").fill(code);
-  await p.getByLabel("Navnet ditt, slik spillederen ser det").fill(playerName);
-  await p.getByRole("button", { name: "Bli med" }).click();
-  await expect(p.locator(".camp-name")).toHaveCount(1);
-  const id = await createCharacter(p, charName);
-  await p.getByLabel("Kampanje").selectOption({ index: 1 });
-  await expect(p.locator("#save-state")).toHaveText("Lagret");
-  return { page: p, id };
-}
+import { test, expect, campaign, joinWith } from "./fixtures.js";
 
 test("spilleder ser mannskapet og endrer avvik, spilleren ser det live", async ({ user }) => {
   const { gm, code } = await campaign(user);

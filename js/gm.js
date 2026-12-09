@@ -93,7 +93,13 @@ export function viewCrew(id) {
   if (!ctx.isCloud()) return needLogin();
   if (crewId !== id) {
     leave(); crewId = id;
-    unwatch = cloud.watchCharacters(`campaign_id=eq.${id}`, () => scheduleRefetch());
+    // Sanntid dekker endringer i mannskapet, men ikke en karakter som forlater kampanjen
+    // (da får ikke spillederen se raden lenger). Derfor også en ny henting hvert minutt og når fanen får fokus.
+    const stop = cloud.watchCharacters(`campaign_id=eq.${id}`, () => scheduleRefetch());
+    const poll = setInterval(() => { if (!document.hidden) scheduleRefetch(); }, 60_000);
+    const onVisible = () => { if (!document.hidden) scheduleRefetch(); };
+    document.addEventListener("visibilitychange", onVisible);
+    unwatch = () => { stop(); clearInterval(poll); document.removeEventListener("visibilitychange", onVisible); };
     refetch();
   }
   renderCrew();
@@ -149,7 +155,7 @@ function renderCrew() {
         </div>
         <div class="group-act">
           <button class="btn" data-act="gm-all" ${chars.length && ready ? "" : "disabled"}>+1 avvik til alle</button>
-          <label class="hint">Grunn i loggen <input id="gm-all-note" value="Mathias' dumping" maxlength="80"></label>
+          <label class="hint">Grunn i loggen <input id="gm-all-note" value="Steg uten grunn" maxlength="80"></label>
         </div>
       </div>
       ${lastResult ? `<div class="panel result" role="status">${lastResult}<button class="btn small" data-act="gm-dismiss">Lukk</button></div>` : ""}
@@ -209,7 +215,7 @@ const openDetails = new Set();
 
 function noteField(charId, label) {
   return `<label class="field note"><span class="sr">${esc(label)}</span>
-    <textarea rows="${charId ? 5 : 7}" data-gm-note="${charId}" placeholder="${charId ? "Hva du vet som spilleren ikke vet." : "Tråder, hemmeligheter, hva Mathias planlegger."}">${esc(crew.notes[charId] ?? "")}</textarea>
+    <textarea rows="${charId ? 5 : 7}" data-gm-note="${charId}" placeholder="${charId ? "Hva du vet som spilleren ikke vet." : "Tråder, hemmeligheter, hva som er på vei."}">${esc(crew.notes[charId] ?? "")}</textarea>
     <small class="note-state" data-note-state="${charId}" aria-live="polite"></small></label>`;
 }
 
@@ -241,7 +247,7 @@ document.addEventListener("click", (e) => {
     adjust(el, [el.dataset.id], Number($(`#cd-${el.dataset.id}`).value), note);
   }
   else if (act === "gm-all") {
-    const note = $("#gm-all-note").value.trim() || "Mathias' dumping";
+    const note = $("#gm-all-note").value.trim() || "Steg uten grunn";
     if (!confirm(`Gi +1 avvik til alle ${crew.chars.length} i mannskapet? Det står «${note}» i loggen deres.`)) return;
     run(el, async () => {
       const res = await cloud.gmAdjust(crewId, crew.chars.map((c) => c.id), 1, note);
