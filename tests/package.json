@@ -1,0 +1,14 @@
+{
+  "name": "oslo-2075-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "npm run test:sql && npm run test:e2e",
+    "test:sql": "node --test sql/",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@playwright/test": "^1.65.2"
+  }
+}

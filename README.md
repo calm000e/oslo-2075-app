@@ -10,4 +10,21 @@ Karakterark til kampanjen Oslo 2075: lag karakterer, gå opp i nivå, hold styr 
 - `js/gm.js` er spilleder-delen (`#/kampanjer` og `#/kampanje/<id>`): kampanjer med invitasjonskode, mannskapsoversikt, avvik med grunn, «Avslutt økta» og «+1 avvik til alle» for hele mannskapet, og hemmelige notater. Notatene ligger bare i databasen (`gm_notes`).
 - Database: kjør `supabase/schema.sql`, så `supabase/002_gm.sql` og så `supabase/003_grants.sql` i Supabase → SQL Editor. Alle kan kjøres flere ganger.
 
+## Tester
+
+Testene ligger i `tests/` og trenger Node.js (ikke Supabase og ikke Postgres). Første gang:
+
+```
+cd tests
+npm install
+npx playwright install chromium
+```
+
+Så `npm test` i `tests/`. Det kjører to ting:
+
+- `npm run test:sql`: migrasjonene i `supabase/` mot en ekte Postgres i Node (PGlite), med en liten etterligning av Supabase-auth og uten standard-grants. Sjekker at alle filer kan kjøres to ganger, at alle tabeller har grants til innloggede brukere, og tilgangsreglene.
+- `npm run test:e2e`: appen i Chromium med Playwright. supabase-js byttes ut med `tests/fake-supabase.js`, som sender spørringene til den samme Postgres-en, så tilgangsreglene og sanntid testes også. Spilleder og spillere har hver sin nettleserkontekst.
+
+PGlite kjører en nyere Postgres enn Supabase, så hold SQL-en til ting som finnes i Postgres 15.
+
 This work includes material from the System Reference Document 5.2 ("SRD 5.2") by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode.
