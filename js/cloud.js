@@ -21,6 +21,12 @@ export async function initCloud() {
 const need = () => { if (!client) throw new Error("Får ikke kontakt med serveren. Prøv igjen om litt."); return client; };
 const check = ({ data, error }) => { if (error) throw new Error(norsk(error.message)); return data; };
 
+// Hvilken fil i supabase/ som lager hver databasefunksjon, så feilmeldingen kan si hva som må kjøres.
+const FUNCTION_FILE = {
+  join_campaign: "schema.sql", gm_adjust_jante: "002_gm.sql", gm_end_session: "002_gm.sql",
+  gm_new_invite_code: "005_campaigns.sql", gm_remove_player: "005_campaigns.sql",
+  leave_campaign: "005_campaigns.sql", set_display_name: "005_campaigns.sql",
+};
 function norsk(msg = "") {
   const m = msg.toLowerCase();
   if (m.includes("invalid login credentials")) return "Feil e-post eller passord.";
@@ -29,7 +35,11 @@ function norsk(msg = "") {
   if (m.includes("password should be at least")) return "Passordet må ha minst 6 tegn.";
   if (m.includes("rate limit")) return "For mange forsøk. Vent litt og prøv igjen.";
   if (m.includes("fetch")) return "Får ikke kontakt med serveren. Sjekk nettet og prøv igjen.";
-  if (m.includes("could not find the function") || m.includes("no unique or exclusion constraint")) return "Databasen mangler spilleder-oppsettet. Kjør supabase/002_gm.sql i Supabase.";
+  if (m.includes("could not find the function") || (m.includes("function") && m.includes("does not exist"))) {
+    const fn = m.match(/function (?:public\.)?(\w+)/)?.[1];
+    return `Databasen mangler en funksjon. Kjør supabase/${FUNCTION_FILE[fn] || "002_gm.sql"} i Supabase.`;
+  }
+  if (m.includes("no unique or exclusion constraint")) return "Databasen mangler spilleder-oppsettet. Kjør supabase/002_gm.sql i Supabase.";
   if (m.includes("row-level security")) return "Du har ikke lov til å gjøre dette.";
   if (m.includes("permission denied")) return "Databasen mangler tilganger. Kjør den nyeste fila i supabase/ i Supabase.";
   if (m.includes("jwt expired") || m.includes("invalid jwt") || m.includes("refresh token")) return "Innloggingen har gått ut. Logg inn på nytt.";
@@ -173,3 +183,11 @@ export function watchHandouts(fn) {
     .subscribe();
   return () => client.removeChannel(ch);
 }
+
+// ---------- styring av kampanjer (supabase/005_campaigns.sql) ----------
+export async function renameCampaign(cid, name) { return check(await need().from("campaigns").update({ name }).eq("id", cid).select("id, name"))[0]; }
+export async function deleteCampaign(cid) { check(await need().from("campaigns").delete().eq("id", cid)); }
+export async function newInviteCode(cid) { return check(await need().rpc("gm_new_invite_code", { cid })); }
+export async function removePlayer(cid, player) { return check(await need().rpc("gm_remove_player", { cid, player })); }
+export async function leaveCampaign(cid) { return check(await need().rpc("leave_campaign", { cid })); }
+export async function setDisplayName(cid, name) { return check(await need().rpc("set_display_name", { cid, name })); }

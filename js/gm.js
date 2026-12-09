@@ -38,7 +38,7 @@ function onHandoutChange(type, row) {
 export function reset() { campaigns = []; unwatchHandouts(); unwatchHandouts = () => {}; leave(); }
 export function leave() {
   unwatch(); unwatch = () => {};
-  crewId = null; crew = null; crewError = ""; lastResult = ""; renderWaiting = false;
+  crewId = null; crew = null; crewError = ""; lastResult = ""; renderWaiting = false; adminOpen = false;
   handouts = []; handoutError = ""; handoutDraft = { id: null, title: "", body: "" };
   clearTimeout(refetchTimer);
   [...noteTimers.values()].forEach((t) => t.flush());
@@ -175,7 +175,47 @@ function renderPlayer(c) {
         <h2>${esc(h.title)}</h2>
         <p class="hint">${h.for_user ? "Bare til deg" : "Til hele mannskapet"}, ${new Date(h.unlocked_at).toLocaleDateString("nb-NO")}.</p>
         <div class="pre">${md(h.body)}</div>
-      </article>`).join("") : `<p class="empty">Spillederen har ikke delt noe ennå.</p>`}`; });
+      </article>`).join("") : `<p class="empty">Spillederen har ikke delt noe ennå.</p>`}
+    ${playerSection(c)}`; });
+}
+
+// ---------- styring av kampanjen ----------
+function adminSection(c, players) {
+  const count = (uid) => crew.chars.filter((ch) => ch.ownerId === uid).length;
+  return `<details class="block camp-admin" ${adminOpen ? "open" : ""}>
+    <summary>Innstillinger for kampanjen</summary>
+    <form class="row camp-rename" data-gm-form="rename">
+      <label class="field"><span>Navnet på kampanjen</span><input name="name" required maxlength="80" value="${esc(c.name)}" autocomplete="off"></label>
+      <button class="btn" type="submit">Lagre navnet</button>
+    </form>
+    <div class="row">
+      <span>Kode <strong class="code">${esc(c.invite_code)}</strong></span>
+      <button class="btn small" data-act="gm-new-code">Lag ny kode</button>
+      <span class="hint">Den gamle koden slutter å virke. De som er med, blir værende.</span>
+    </div>
+    <h3>Spillere</h3>
+    ${players.length ? `<ul class="plain members">${players.map((m) => `<li>
+      <span>${esc(m.display_name || "Uten navn")} <small class="hint">${count(m.user_id)} ${count(m.user_id) === 1 ? "karakter" : "karakterer"}</small></span>
+      <button class="btn small" data-act="gm-remove" data-user="${m.user_id}" data-name="${esc(m.display_name || "spilleren")}">Fjern</button></li>`).join("")}</ul>`
+      : `<p class="hint">Ingen spillere ennå.</p>`}
+    <h3>Slett kampanjen</h3>
+    <p class="hint">Karakterene blir værende hos spillerne, men løsnes fra kampanjen. Notatene og dokumentene dine blir slettet.</p>
+    <button class="btn danger" data-act="gm-delete-camp">Slett ${esc(c.name)}</button>
+  </details>`;
+}
+let adminOpen = false;
+
+function playerSection(c) {
+  const me = crew.members.find((m) => m.user_id === ctx.user().id);
+  return `<details class="block camp-admin" ${adminOpen ? "open" : ""}>
+    <summary>Deg i kampanjen</summary>
+    <form class="row" data-gm-form="display-name">
+      <label class="field"><span>Navnet ditt, slik spillederen ser det</span><input name="name" required maxlength="40" value="${esc(me?.display_name || "")}" autocomplete="nickname"></label>
+      <button class="btn" type="submit">Lagre navnet</button>
+    </form>
+    <p class="hint">Går du ut, løsnes karakterene dine fra kampanjen. Du kan bli med igjen med koden fra spillederen.</p>
+    <button class="btn danger" data-act="gm-leave">Gå ut av ${esc(c.name)}</button>
+  </details>`;
 }
 
 // ---------- dokumenter, for spillederen ----------
@@ -264,6 +304,8 @@ function renderList(c) {
     </div>` : `<p class="empty">Ingen karakterer ennå. Når spillerne har brukt koden, velger de kampanjen øverst på arket sitt.</p>`}
 
     ${handoutSection()}
+
+    ${adminSection(c, players)}
 
     <section class="block gm-camp-note">
       <h2>Notat for kampanjen</h2>
@@ -369,6 +411,39 @@ document.addEventListener("click", (e) => {
     handoutDraft = { id: h.id, title: h.title, body: h.body }; renderCrew();
     $(".handout-form [name=title]")?.focus();
   }
+  else if (act === "gm-new-code") {
+    if (!confirm("Lage en ny kode? Den gamle slutter å virke med en gang.")) return;
+    run(el, async () => {
+      const code = await cloud.newInviteCode(crewId);
+      crew.campaign.invite_code = code; await loadCampaigns();
+      ctx.toast(`Ny kode: ${code}.`); renderCrew();
+    });
+  }
+  else if (act === "gm-remove") {
+    const name = el.dataset.name;
+    if (!confirm(`Fjerne ${name} fra kampanjen? Karakterene til ${name} løsnes fra kampanjen, men blir ikke slettet.`)) return;
+    run(el, async () => {
+      await cloud.removePlayer(crewId, el.dataset.user);
+      ctx.toast(`${name} er fjernet. Lag en ny kode hvis ${name} ikke skal kunne bli med igjen.`);
+      crew = await cloud.fetchCrew(crewId); renderCrew();
+    });
+  }
+  else if (act === "gm-delete-camp") {
+    const name = crew.campaign.name;
+    if (!confirm(`Slette ${name}? Notatene og dokumentene dine blir borte for godt. Karakterene blir værende hos spillerne. Det kan ikke angres.`)) return;
+    run(el, async () => {
+      await cloud.deleteCampaign(crewId); await loadCampaigns();
+      ctx.toast(`${name} er slettet.`); location.hash = "#/kampanjer";
+    });
+  }
+  else if (act === "gm-leave") {
+    const name = crew.campaign.name;
+    if (!confirm(`Gå ut av ${name}? Karakterene dine løsnes fra kampanjen.`)) return;
+    run(el, async () => {
+      await cloud.leaveCampaign(crewId); await loadCampaigns();
+      ctx.toast(`Du er ikke lenger med i ${name}.`); location.hash = "#/kampanjer";
+    });
+  }
   else if (act === "gm-h-cancel") { handoutDraft = { id: null, title: "", body: "" }; renderCrew(); }
   else if (act === "gm-h-del") {
     const h = handouts.find((x) => x.id === el.dataset.id); if (!h) return;
@@ -406,7 +481,9 @@ document.addEventListener("input", (e) => {
 });
 
 document.addEventListener("toggle", (e) => {
-  const d = e.target; if (!d.matches?.(".crew-more")) return;
+  const d = e.target;
+  if (d.matches?.(".camp-admin")) { adminOpen = d.open; return; }
+  if (!d.matches?.(".crew-more")) return;
   if (d.open) openDetails.add(d.dataset.id); else openDetails.delete(d.dataset.id);
 }, true);
 
@@ -430,6 +507,20 @@ document.addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = new FormData(form); const btn = form.querySelector("button[type=submit]");
   await run(btn, async () => {
+    if (form.dataset.gmForm === "rename") {
+      const name = String(f.get("name")).trim(); if (!name) return;
+      const row = await cloud.renameCampaign(crewId, name);
+      if (!row) throw new Error("Klarte ikke å endre navnet.");
+      crew.campaign.name = row.name; await loadCampaigns();
+      ctx.toast("Navnet er endret."); document.activeElement?.blur(); renderCrew();
+      return;
+    }
+    if (form.dataset.gmForm === "display-name") {
+      const name = await cloud.setDisplayName(crewId, String(f.get("name")).trim());
+      const me = crew.members.find((m) => m.user_id === ctx.user().id); if (me) me.display_name = name;
+      ctx.toast("Navnet ditt er endret."); document.activeElement?.blur(); renderCrew();
+      return;
+    }
     if (form.dataset.gmForm === "handout") {
       const title = String(f.get("title")).trim(); const body = String(f.get("body") || "");
       if (!title) { ctx.toast("Gi dokumentet en tittel."); return; }

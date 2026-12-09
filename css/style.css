@@ -346,3 +346,10 @@ body[data-band="slettet"] .btn.danger { color: #ff8a93; }
 .handout-form { margin-top: 1rem; }
 .handout-form h3 { margin-top: 0; }
 .handout-doc h2 { margin-bottom: 0.25rem; }
+
+/* ---------- innstillinger for kampanjen ---------- */
+.camp-admin summary { font-weight: 700; cursor: pointer; }
+.camp-admin h3 { margin-top: 1.25rem; }
+.camp-admin .row { align-items: flex-end; margin-top: 0.75rem; }
+.camp-admin .field { flex: 1 1 14rem; margin: 0; }
+.members li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.4rem 0; border-bottom: 1px solid var(--line); }

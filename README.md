@@ -8,7 +8,7 @@ Karakterark til kampanjen Oslo 2075: lag karakterer, gå opp i nivå, hold styr 
 - `js/rules.js` har klasser og arter fra SRD 5.2 og Jante-reglene.
 - `js/calc.js` har utregningene som arket og spilleder-delen deler.
 - `js/gm.js` er spilleder-delen (`#/kampanjer` og `#/kampanje/<id>`): kampanjer med invitasjonskode, mannskapsoversikt, avvik med grunn, «Avslutt økta» og «+1 avvik til alle» for hele mannskapet, og hemmelige notater. Notatene ligger bare i databasen (`gm_notes`).
-- Database: kjør `supabase/schema.sql` og så de nummererte filene i rekkefølge (`002_gm.sql`, `003_grants.sql`, `004_handouts.sql` …) i Supabase → SQL Editor. Alle kan kjøres flere ganger.
+- Database: kjør `supabase/schema.sql` og så de nummererte filene i rekkefølge (`002_gm.sql`, `003_grants.sql`, `004_handouts.sql`, `005_campaigns.sql` …) i Supabase → SQL Editor. Alle kan kjøres flere ganger.
 - Dokumenter: spillederen skriver dem på mannskapssiden og deler dem med hele mannskapet eller én spiller. Spillerne finner dem under Kampanjer → Dokumenter. Et låst dokument ligger bare i databasen.
 
 ## Tester
