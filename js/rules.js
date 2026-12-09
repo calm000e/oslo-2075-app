@@ -70,8 +70,10 @@ export const JANTE_CAUSES = [
   { delta: 2, label: "Skjøt i offentligheten" },
   { delta: 2, label: "Politisk handling" },
   { delta: 1, label: "Spiket et kast" },
-  { delta: 1, label: "Mathias' dumping" },
+  { delta: 1, label: "Steg uten grunn" },
   { delta: -1, label: "Flatlinet en uke" },
+  { delta: -1, label: "Offentlig dugnad" },
+  { delta: -1, label: "Oppfølgingskurs hos NAV" },
 ];
 
 export const ASI_LEVELS = [4, 8, 12, 16];
